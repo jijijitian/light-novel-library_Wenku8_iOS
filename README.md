@@ -133,7 +133,7 @@ App 未上架 App Store，需自行签名安装。
 
 没有。早期 1.x 版本曾使用过，目前相关代码已彻底清理，现有发行版也已完全移除；App 直接读取文库网页版，不再经过第三方中转。
 
-部分受限书籍的插图章节网页端无法访问，App 会向自建缓存服务查询图片地址，图片仍从文库图床加载，不涉及正文。
+部分受限书籍的插图章节网页端无法访问，此前已通过中转将图片地址一次性缓存到自建服务器中，之后不再调用中转；App 仅向自建服务查询图片地址，图片本身仍从文库图床加载，不涉及正文。
 
 ### 站点打不开怎么办？
 
@@ -149,7 +149,7 @@ iOS 17.0 及以上。液态玻璃效果需要 iOS 26 或更新版本，旧系统
 
 ## 致谢
 
-- [MewX/light-novel-library_Wenku8_Android](https://github.com/MewX/light-novel-library_Wenku8_Android)：功能与交互参考
+- [MewX/light-novel-library_Wenku8_Android](https://github.com/MewX/light-novel-library_Wenku8_Android)：功能与交互参考，并感谢其维护的中转服务在早期版本与受限书籍插图地址缓存期间提供的支持
 - [celia-sh/Novella](https://github.com/celia-sh/Novella)：封面取色与书籍详情页的配色方案参考
 - [Aidoku](https://github.com/Aidoku/Aidoku)：应用图标设计参考
 
