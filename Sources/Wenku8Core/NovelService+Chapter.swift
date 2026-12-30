@@ -287,6 +287,21 @@ extension NovelService {
         // was skipped, which is how a book's illustrations disappeared: the pack carries no
         // image links.
         if await isDelistedBook(aid: aid) {
+            // Fast path: if this chapter is in the bundled restricted-illustration index,
+            // resolve it immediately in 0ms without waiting on a whole-volume `packtxt.php`
+            // download that carries no pictures anyway.
+            if let images = IllustrationService.bundledImages(aid: aid, cid: cid),
+               !images.isEmpty {
+                let content = ChapterContent(
+                    novelID: aid,
+                    chapterID: cid,
+                    title: await illustrationTitle(aid: aid, cid: cid) ?? "插图",
+                    blocks: images.map { .image($0) }
+                )
+                await offline.saveChapter(content, for: aid, awaitingPictures: true)
+                schedulePictureFetch(aid: aid, cid: cid, blocks: content.blocks)
+                return content
+            }
             // No second save: `restrictedChapter` stores the whole volume itself, and it marks an
             // illustration chapter pending until its pictures land. Storing the returned chapter
             // again here wrote it as complete — overriding that mark a moment after it was set,
@@ -294,9 +309,7 @@ extension NovelService {
             if let restricted = try? await restrictedChapter(aid: aid, cid: cid) {
                 return restricted
             }
-            // An illustration chapter of a delisted book has no text at all: the site removed
-            // the page, and the volume pack stops before it. The addresses are fetched from
-            // the illustration service instead, which is what the reader shows.
+            // Fallback for any illustration chapter resolved via an optional override service.
             if let images = try? await illustrationServiceImages(aid: aid, cid: cid),
                !images.isEmpty {
                 let content = ChapterContent(
@@ -367,13 +380,12 @@ extension NovelService {
 
     /// Illustration addresses for a chapter the site no longer serves.
     ///
-    /// A delisted book loses every reading page, so its illustration chapter cannot be read from
-    /// either the volume pack or the desktop page. The addresses are served from the pre-cached
-    /// illustration service keyed by chapter id; this asks that service.
-    ///
-    /// - Returns: the picture addresses, or `nil` when the service cannot be reached. An empty
-    ///   array means the chapter has no pictures, which is a real answer.
+    /// Consults the bundled restricted-illustration index first (zero network, instant lookup),
+    /// falling back to `WENKU8_ILLUSTRATION_SERVICE` only when explicitly configured.
     private func illustrationServiceImages(aid: Int, cid: Int) async throws -> [URL]? {
+        if let bundled = IllustrationService.bundledImages(aid: aid, cid: cid) {
+            return bundled
+        }
         guard let base = IllustrationService.baseURL else { return nil }
         var components = URLComponents(url: base.appendingPathComponent("illust"),
                                        resolvingAgainstBaseURL: false)

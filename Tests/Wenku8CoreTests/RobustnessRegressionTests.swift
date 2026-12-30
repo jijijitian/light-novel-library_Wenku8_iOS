@@ -137,4 +137,28 @@ final class RobustnessRegressionTests: XCTestCase {
         _ = await store.deleteChapters([54785], for: 1614)
         XCTAssertNil(store.storedImageURLSync(for: 1614, remote: imgURL))
     }
+
+    func testBundledRestrictedIllustrationsResolveLocallyWithoutServer() {
+        XCTAssertNil(IllustrationService.baseURL)
+        XCTAssertGreaterThanOrEqual(IllustrationService.bundledChapterCount, 1114)
+
+        // Standard .jpg chapter (aid=1614, cid=54785)
+        let jpgs = IllustrationService.bundledImages(aid: 1614, cid: 54785)
+        XCTAssertEqual(jpgs?.count, 13)
+        XCTAssertEqual(jpgs?.first?.absoluteString, "https://pic.777743.xyz/1/1614/54785/67547.jpg")
+
+        // Previously missed .gif chapter (aid=12, cid=27349)
+        let gifs = IllustrationService.bundledImages(aid: 12, cid: 27349)
+        XCTAssertNotNil(gifs)
+        XCTAssertTrue(gifs?.contains { $0.absoluteString == "https://pic.777743.xyz/0/12/27349/30689.gif" } == true)
+
+        // Mixed .png + .jpg chapter (aid=8, cid=27191)
+        let mixed = IllustrationService.bundledImages(aid: 8, cid: 27191)
+        XCTAssertNotNil(mixed)
+        XCTAssertTrue(mixed?.contains { $0.absoluteString.hasSuffix(".png") } == true)
+        XCTAssertTrue(mixed?.contains { $0.absoluteString.hasSuffix(".jpg") } == true)
+
+        // Unknown chapter returns nil cleanly
+        XCTAssertNil(IllustrationService.bundledImages(aid: 999999, cid: 999999))
+    }
 }

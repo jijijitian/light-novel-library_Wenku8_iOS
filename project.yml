@@ -33,6 +33,8 @@ targets:
       # listed here and lands in the framework bundle.
       - path: Sources/Wenku8Core/Resources/gbk-table.bin
         buildPhase: resources
+      - path: Sources/Wenku8Core/Resources/restricted-illustrations.json
+        buildPhase: resources
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: org.jijijitian.wenku8.ios.core

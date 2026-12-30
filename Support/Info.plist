@@ -28,11 +28,6 @@
 	<dict>
 		<key>NSExceptionDomains</key>
 		<dict>
-			<key>47.110.95.241</key>
-			<dict>
-				<key>NSExceptionAllowsInsecureHTTPLoads</key>
-				<true/>
-			</dict>
 			<key>wenku8.com</key>
 			<dict>
 				<key>NSExceptionAllowsInsecureHTTPLoads</key>
