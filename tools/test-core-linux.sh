@@ -29,7 +29,10 @@ let package = Package(
     targets: [
         .target(
             name: "Wenku8Core",
-            resources: [.copy("Resources/gbk-table.bin")]
+            resources: [
+                .copy("Resources/gbk-table.bin"),
+                .copy("Resources/restricted-illustrations.json"),
+            ]
         ),
         .testTarget(
             name: "Wenku8CoreTests",
