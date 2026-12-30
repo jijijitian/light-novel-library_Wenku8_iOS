@@ -12,13 +12,6 @@ struct ReadingProgressView: View {
     @EnvironmentObject private var store: LibraryStore
     @State private var offlineNovels: [Int: NovelSummary] = [:]
 
-    private static let relativeFormatter: RelativeDateTimeFormatter = {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.unitsStyle = .short
-        return formatter
-    }()
-
     private var novels: [NovelSummary] {
         var lookup: [Int: NovelSummary] = offlineNovels
         for novel in store.saved { lookup[novel.id] = novel }
@@ -44,9 +37,14 @@ struct ReadingProgressView: View {
                 )
                 .padding(.top, 40)
             } else {
-                VStack(spacing: 10) {
-                    ForEach(novels) { novel in
-                        row(novel)
+                VStack(spacing: 14) {
+                    Panel {
+                        ForEach(novels) { novel in
+                            row(novel)
+                            if novel.id != novels.last?.id {
+                                Divider()
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 18)
@@ -73,10 +71,8 @@ struct ReadingProgressView: View {
     }
 
     private func row(_ novel: NovelSummary) -> some View {
-        Button {
-            router.open(.novel(novel.id))
-        } label: {
-            HStack(spacing: 12) {
+        NavigationLink(value: AppRouter.Route.novel(novel.id)) {
+            PanelRow(minHeight: PanelMetrics.coverRowHeight) {
                 CoverCard(url: novel.coverURL, title: novel.title, width: 44, height: 62)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(novel.title)
@@ -87,18 +83,14 @@ struct ReadingProgressView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        Text(Self.relativeFormatter.localizedString(for: progress.updated, relativeTo: Date()))
+                        Text(Formatters.relativeDate(progress.updated))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right")
-                    .font(.footnote)
-                    .foregroundStyle(.tertiary)
+                Chevron()
             }
-            .padding(14)
-            .glassCard(cornerRadius: 20)
         }
         .buttonStyle(.plain)
     }

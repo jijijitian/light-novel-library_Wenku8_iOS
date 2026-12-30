@@ -8,9 +8,12 @@ import Wenku8Core
 struct PreferencesView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var store: LibraryStore
+    @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @AppStorage("site.domain") private var domainRaw = SiteDomain.net.rawValue
     @AppStorage(AppAppearance.storageKey) private var appearanceRaw = AppAppearance.system.rawValue
     @AppStorage(ShelfStyle.storageKey) private var shelfStyleRaw = ShelfStyle.list.rawValue
+    @AppStorage(ReaderPreferences.layoutKey) private var readerLayoutRaw = ReaderLayout.vertical.rawValue
+    @AppStorage(ReaderPreferences.fontSizeKey) private var readerFontSize = ReaderPreferences.defaultFontSize
     @State private var offlineCount = 0
     @State private var offlineBytes: Int64 = 0
     @State private var metadataCount = 0
@@ -39,6 +42,8 @@ struct PreferencesView: View {
                 }
             }
 
+            Divider()
+
             NavigationLink {
                 ReaderSettingsView()
             } label: {
@@ -49,6 +54,8 @@ struct PreferencesView: View {
                     Chevron()
                 }
             }
+
+            Divider()
 
             NavigationLink {
                 ShelfStyleView()
@@ -77,6 +84,8 @@ struct PreferencesView: View {
                 }
             }
 
+            Divider()
+
             // Routed by value, not by a `NavigationLink` destination.
             //
             // A destination view builds its own stack entry that the router cannot see,
@@ -91,6 +100,8 @@ struct PreferencesView: View {
                 }
             }
 
+            Divider()
+
             // Metadata is cached separately from downloads, so it gets its own row:
             // a reader can tell what the app holds offline even with nothing
             // downloaded. It opens the list, because a bare count is not actionable.
@@ -103,9 +114,9 @@ struct PreferencesView: View {
                 }
             }
 
-            NavigationLink {
-                DataSourceSettingsView()
-            } label: {
+            Divider()
+
+            NavigationLink(value: AppRouter.Route.dataSource) {
                 PanelRow {
                     Label("数据来源", systemImage: "globe.asia.australia")
                     Spacer(minLength: 0)
@@ -126,6 +137,8 @@ struct PreferencesView: View {
                     Chevron()
                 }
             }
+
+            Divider()
 
             Button {
                 showWeb = true
@@ -167,15 +180,10 @@ struct PreferencesView: View {
         (AppAppearance(rawValue: appearanceRaw) ?? .system).title
     }
 
-    /// Compact summary of the reading settings, shown on the row that opens them.
-    /// Read straight from storage: these values now live in `ReaderSettingsView`.
+    /// Compact summary of the reading settings, reactive via `@AppStorage`.
     private var readerSummary: String {
-        let defaults = UserDefaults.standard
-        let raw = defaults.string(forKey: ReaderPreferences.layoutKey)
-            ?? ReaderLayout.vertical.rawValue
-        let layout = ReaderLayout(rawValue: raw) ?? .vertical
-        let stored = defaults.double(forKey: ReaderPreferences.fontSizeKey)
-        let size = stored > 0 ? stored : ReaderPreferences.defaultFontSize
+        let layout = ReaderLayout(rawValue: readerLayoutRaw) ?? .vertical
+        let size = readerFontSize > 0 ? readerFontSize : ReaderPreferences.defaultFontSize
         return "\(layout.title) · \(Int(size))pt"
     }
 
@@ -191,12 +199,14 @@ struct PreferencesView: View {
 
     /// Current download state, shown on the row that opens it.
     private var downloadSummary: String {
-        guard let progress = OfflineDownloadManager.shared.progress else { return "无任务" }
-        return "\(progress.completed)/\(progress.total) 章"
+        if let progress = downloadManager.progress {
+            return "\(progress.completed)/\(progress.total) 章"
+        }
+        return downloadManager.startingNovelID != nil ? "准备中" : "无任务"
     }
 
     private var offlineSummary: String {
-        offlineCount == 0 ? "未下载" : "\(offlineCount) 本 · \(formatBytes(offlineBytes))"
+        offlineCount == 0 ? "未下载" : "\(offlineCount) 本 · \(Formatters.bytes(offlineBytes))"
     }
 
     private func refreshOffline() async {
@@ -210,13 +220,7 @@ struct PreferencesView: View {
         let all = await OfflineStore.shared.entries()
         let metadataOnly = all.filter { $0.detail != nil && !$0.hasDownloadedChapters }
         metadataCount = metadataOnly.count
-        metadataBytes = formatBytes(metadataOnly.reduce(0) { $0 + $1.bytes })
-    }
-
-    private func formatBytes(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
+        metadataBytes = Formatters.bytes(metadataOnly.reduce(0) { $0 + $1.bytes })
     }
 
     private var appVersion: String {

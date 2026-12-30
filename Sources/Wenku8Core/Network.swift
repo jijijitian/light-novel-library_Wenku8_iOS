@@ -106,6 +106,10 @@ public final class Wenku8Client: @unchecked Sendable {
         + "(KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1"
 
     let session: URLSession
+    /// Dedicated session for large volume-pack downloads where the default 45s resource
+    /// cap cuts slow or proxied `packtxt.php` transfers off midway even when the caller
+    /// sets `request.timeoutInterval = 120`.
+    let longTimeoutSession: URLSession
     let cookieStorage: HTTPCookieStorage
     private let endpointsLock = NSLock()
     private var _endpoints = SiteEndpoints.default
@@ -131,18 +135,24 @@ public final class Wenku8Client: @unchecked Sendable {
     }
 
     public init(configuration: URLSessionConfiguration? = nil) {
-        let config = configuration ?? .default
-        config.timeoutIntervalForRequest = 20
-        config.timeoutIntervalForResource = 45
-        config.requestCachePolicy = .reloadIgnoringLocalCacheData
-        config.httpCookieStorage = .shared
-        config.httpShouldSetCookies = true
-        config.httpCookieAcceptPolicy = .always
-        config.httpAdditionalHeaders = ["Accept-Language": "zh-CN,zh;q=0.9"]
+        let baseConfig = (configuration?.copy() as? URLSessionConfiguration) ?? .default
+        baseConfig.timeoutIntervalForRequest = 20
+        baseConfig.timeoutIntervalForResource = 45
+        baseConfig.requestCachePolicy = .reloadIgnoringLocalCacheData
+        baseConfig.httpCookieStorage = .shared
+        baseConfig.httpShouldSetCookies = true
+        baseConfig.httpCookieAcceptPolicy = .always
+        baseConfig.httpAdditionalHeaders = ["Accept-Language": "zh-CN,zh;q=0.9"]
+
+        let longConfig = (baseConfig.copy() as? URLSessionConfiguration) ?? .default
+        longConfig.timeoutIntervalForRequest = 30
+        longConfig.timeoutIntervalForResource = 180
+
         self.cookieStorage = .shared
         let delegate = RedirectKeeper()
         self.redirectKeeper = delegate
-        self.session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        self.session = URLSession(configuration: baseConfig, delegate: delegate, delegateQueue: nil)
+        self.longTimeoutSession = URLSession(configuration: longConfig, delegate: delegate, delegateQueue: nil)
     }
 
     public struct Response: Sendable {
@@ -173,7 +183,8 @@ public final class Wenku8Client: @unchecked Sendable {
             request.setValue("zh-CN,zh;q=0.9", forHTTPHeaderField: "Accept-Language")
         }
         do {
-            let (data, response) = try await session.data(for: request)
+            let activeSession = request.timeoutInterval > 45 ? longTimeoutSession : session
+            let (data, response) = try await activeSession.data(for: request)
             guard let http = response as? HTTPURLResponse else {
                 throw Wenku8Error.network("服务器没有返回有效响应")
             }

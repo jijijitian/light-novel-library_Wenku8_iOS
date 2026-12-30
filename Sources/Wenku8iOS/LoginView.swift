@@ -16,6 +16,7 @@ struct LoginView: View {
     @State private var captcha = ""
     @State private var captchaImage: Data?
     @State private var isLoadingCaptcha = false
+    @State private var captchaGeneration = 0
     @FocusState private var focus: Field?
 
     private enum Field { case username, password, captcha }
@@ -247,14 +248,21 @@ struct LoginView: View {
         }
     }
 
-    /// Loads a captcha image, replacing whatever was shown.
+    /// Loads a captcha image, ignoring stale responses when tapped rapidly.
     private func loadCaptcha() async {
         guard needsCaptcha else { return }
+        captchaGeneration += 1
+        let gen = captchaGeneration
         isLoadingCaptcha = true
-        defer { isLoadingCaptcha = false }
+        defer {
+            if gen == captchaGeneration { isLoadingCaptcha = false }
+        }
         do {
-            captchaImage = try await account.loginCaptcha()
+            let image = try await account.loginCaptcha()
+            guard gen == captchaGeneration else { return }
+            captchaImage = image
         } catch {
+            guard gen == captchaGeneration else { return }
             captchaImage = nil
             localError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }

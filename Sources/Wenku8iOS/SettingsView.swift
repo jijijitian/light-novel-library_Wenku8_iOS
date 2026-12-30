@@ -143,6 +143,7 @@ struct SettingsView: View {
             .padding(14)
             .glassCard(cornerRadius: 22)
         }
+        .tint(.primary)
         .buttonStyle(.plain)
     }
 }

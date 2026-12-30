@@ -45,6 +45,9 @@ struct AccountView: View {
                     Panel(title: "用户信息") {
                         ForEach(profile.fields) { field in
                             fieldRow(field)
+                            if field.id != profile.fields.last?.id {
+                                Divider()
+                            }
                         }
                     }
                 } else if account.isLoadingProfile {
@@ -130,6 +133,10 @@ struct AccountView: View {
         .task {
             account.loadStoredProfile()
             await account.refreshProfile()
+        }
+        .onChange(of: account.isSignedIn) { _, signedIn in
+            guard signedIn else { return }
+            Task { await account.refreshProfile() }
         }
         }
     }

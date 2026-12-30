@@ -82,13 +82,7 @@ final class HomeViewModel: ObservableObject {
     // MARK: - Stored page
 
     private static var snapshotURL: URL {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )) ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("HomeSnapshot.json")
+        DiskSnapshotStore.fileURL(named: "HomeSnapshot.json")
     }
 
     private static func ordered(_ rows: [HomeRow]) -> [HomeRow] {
@@ -98,13 +92,11 @@ final class HomeViewModel: ObservableObject {
     }
 
     private static func loadSnapshot() -> Snapshot? {
-        guard let data = try? Data(contentsOf: snapshotURL) else { return nil }
-        return try? JSONDecoder().decode(Snapshot.self, from: data)
+        DiskSnapshotStore.load(Snapshot.self, from: snapshotURL)
     }
 
     private static func saveSnapshot(_ snapshot: Snapshot) {
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: snapshotURL, options: .atomic)
+        DiskSnapshotStore.save(snapshot, to: snapshotURL)
     }
 
     /// Fires a refresh a few seconds after launch and logs what each row holds, so a

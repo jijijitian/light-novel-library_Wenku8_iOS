@@ -13,6 +13,9 @@ struct DataSourceSettingsView: View {
     @State private var isChecking = false
     @State private var showCopyrightList = false
     @State private var sessionNotice: String?
+    #if DEBUG
+    private static var didRunCopyrightHook = false
+    #endif
 
     private var current: SiteDomain {
         SiteDomain(rawValue: domainRaw) ?? .net
@@ -20,15 +23,8 @@ struct DataSourceSettingsView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                VStack(alignment: .leading, spacing: 0) {
-                    SectionHeader(
-                        title: "镜像",
-                        subtitle: "三处指向同一个站点",
-                        symbol: "globe.asia.australia"
-                    )
-                    .padding(.bottom, 12)
-
+            VStack(alignment: .leading, spacing: 14) {
+                Panel(title: "镜像（三处指向同一个站点）") {
                     ForEach(SiteDomain.allCases) { domain in
                         Button {
                             select(domain)
@@ -37,19 +33,19 @@ struct DataSourceSettingsView: View {
                         }
                         .buttonStyle(.plain)
                         if domain != SiteDomain.allCases.last {
-                            Divider().opacity(0.35)
+                            Divider()
                         }
                     }
                 }
-                .padding(14)
-                .glassCard(cornerRadius: 22)
 
                 // Asks the selected mirror whether it answers at all, and how quickly.
                 // This is the question a reader has when a page stays empty and they do
                 // not know whether to change mirror or wait.
-                VStack(alignment: .leading, spacing: 10) {
-                    HStack {
-                        SectionHeader(title: "连接检测", subtitle: "确认选中的镜像能否访问", symbol: "antenna.radiowaves.left.and.right")
+                Panel(title: "连接检测") {
+                    PanelRow {
+                        Label("确认选中的镜像能否访问", systemImage: "antenna.radiowaves.left.and.right")
+                            .font(.subheadline)
+                        Spacer(minLength: 0)
                         Button {
                             Task { await runCheck() }
                         } label: {
@@ -63,27 +59,31 @@ struct DataSourceSettingsView: View {
                         .disabled(isChecking)
                     }
 
+                    Divider()
+
                     if checks.isEmpty {
-                        Text("尚未检测")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                        PanelRow(minHeight: 40) {
+                            Text("尚未检测")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 0)
+                        }
                     } else {
                         ForEach(Array(checks.enumerated()), id: \.offset) { _, check in
                             connectivityRow(check)
+                                .padding(.horizontal, 16)
+                                .padding(.vertical, 8)
                         }
                     }
                 }
-                .padding(14)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .glassCard(cornerRadius: 22)
 
                 // The site removed a number of books at rights holders' request; a reader
                 // who cannot find one of them needs to know that before assuming a fault.
-                VStack(alignment: .leading, spacing: 0) {
+                Panel {
                     Button {
                         showCopyrightList = true
                     } label: {
-                        HStack(spacing: 12) {
+                        PanelRow {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("版权下架书目")
                                     .font(.subheadline.weight(.medium))
@@ -92,17 +92,11 @@ struct DataSourceSettingsView: View {
                                     .foregroundStyle(.secondary)
                             }
                             Spacer(minLength: 0)
-                            Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(.tertiary)
+                            Chevron()
                         }
-                        .padding(.vertical, 9)
-                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                 }
-                .padding(14)
-                .glassCard(cornerRadius: 22)
 
                 Label(
                     "某个域名打不开时换一个即可，账号与书架不会受影响。",
@@ -110,7 +104,7 @@ struct DataSourceSettingsView: View {
                 )
                 .font(.caption)
                 .foregroundStyle(.secondary)
-                .padding(.horizontal, 4)
+                .padding(.horizontal, 16)
             }
             .padding(.horizontal, 18)
             .padding(.top, 8)
@@ -134,7 +128,9 @@ struct DataSourceSettingsView: View {
             #if DEBUG
             // `WENKU8_OPEN_COPYRIGHT=1` opens the notice directly, so its wording can be
             // checked without tapping through.
-            if ProcessInfo.processInfo.environment["WENKU8_OPEN_COPYRIGHT"] != nil {
+            if !Self.didRunCopyrightHook,
+               ProcessInfo.processInfo.environment["WENKU8_OPEN_COPYRIGHT"] != nil {
+                Self.didRunCopyrightHook = true
                 showCopyrightList = true
             }
             #endif
@@ -176,7 +172,7 @@ struct DataSourceSettingsView: View {
     }
 
     private func row(_ domain: SiteDomain) -> some View {
-        HStack(spacing: 12) {
+        PanelRow {
             Text(domain.title)
                 .font(.subheadline.weight(.medium))
 
@@ -188,9 +184,6 @@ struct DataSourceSettingsView: View {
                     .foregroundStyle(Color.accentColor)
             }
         }
-        .padding(.vertical, 9)
-        .frame(minHeight: 44)
-        .contentShape(Rectangle())
     }
 
     private func select(_ domain: SiteDomain) {

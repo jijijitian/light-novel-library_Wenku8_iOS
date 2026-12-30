@@ -58,26 +58,18 @@ struct HeatRankView: View {
     }
 
     private static var snapshotURL: URL {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )) ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("HeatRankSnapshot.json")
+        DiskSnapshotStore.fileURL(named: "HeatRankSnapshot.json")
     }
 
     private func restore() {
-        guard let data = try? Data(contentsOf: Self.snapshotURL),
-              let snapshot = try? JSONDecoder().decode(Snapshot.self, from: data) else { return }
+        guard let snapshot = DiskSnapshotStore.load(Snapshot.self, from: Self.snapshotURL) else { return }
         boards = snapshot.boards
     }
 
     private func store() {
         guard !boards.isEmpty else { return }
         let snapshot = Snapshot(savedAt: Date(), boards: boards)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: Self.snapshotURL, options: .atomic)
+        DiskSnapshotStore.save(snapshot, to: Self.snapshotURL)
     }
 
     private func load(force: Bool = false) async {

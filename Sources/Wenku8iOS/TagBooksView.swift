@@ -71,13 +71,7 @@ struct TagBooksView: View {
     }
 
     private static var cacheDirectory: URL {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )) ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("TagLists", isDirectory: true)
+        DiskSnapshotStore.directoryURL(named: "TagLists")
     }
 
     private var cacheURL: URL {
@@ -90,20 +84,14 @@ struct TagBooksView: View {
     }
 
     private func restore() {
-        guard let data = try? Data(contentsOf: cacheURL),
-              let list = try? JSONDecoder().decode(StoredList.self, from: data) else { return }
+        guard let list = DiskSnapshotStore.load(StoredList.self, from: cacheURL) else { return }
         stored = list.novels
     }
 
     private func store() {
         guard !model.novels.isEmpty else { return }
         let list = StoredList(savedAt: Date(), novels: Array(model.novels.prefix(24)))
-        guard let data = try? JSONEncoder().encode(list) else { return }
-        try? FileManager.default.createDirectory(
-            at: Self.cacheDirectory,
-            withIntermediateDirectories: true
-        )
-        try? data.write(to: cacheURL, options: .atomic)
+        DiskSnapshotStore.save(list, to: cacheURL)
     }
 
     private func reload() async {

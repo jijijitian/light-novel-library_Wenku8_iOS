@@ -39,7 +39,7 @@ struct ActiveDownloadsView: View {
                             Button {
                                 manager.cancel()
                             } label: {
-                                Image(systemName: "pause.circle.fill")
+                                Image(systemName: "xmark.circle.fill")
                                     .font(.title2)
                                     .foregroundStyle(.orange)
                             }
@@ -66,12 +66,12 @@ struct ActiveDownloadsView: View {
                                 Button {
                                     manager.cancel()
                                 } label: {
-                                    Image(systemName: "pause.circle.fill")
+                                    Image(systemName: "xmark.circle.fill")
                                         .font(.title2)
                                         .foregroundStyle(.orange)
                                 }
                                 .buttonStyle(.borderless)
-                                .accessibilityLabel("暂停下载")
+                                .accessibilityLabel("取消下载")
                             }
                             ProgressView(value: progress.fraction)
                                 .tint(AppTheme.accent)
@@ -84,7 +84,7 @@ struct ActiveDownloadsView: View {
                         .padding(.vertical, 12)
                     }
 
-                    Text("下载在后台继续，可以离开这个页面。")
+                    Text("离开此页面后，应用在前台期间会继续下载。")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                         .padding(.horizontal, 16)

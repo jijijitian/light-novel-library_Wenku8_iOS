@@ -324,8 +324,7 @@ final class AccountStore: ObservableObject {
     // contents in place rather than blanking the list.
 
     private var cacheDirectory: URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        return base.appendingPathComponent("ShelfCache", isDirectory: true)
+        DiskSnapshotStore.directoryURL(named: "ShelfCache")
     }
 
     private func cacheURL(for classID: Int) -> URL {
@@ -333,10 +332,7 @@ final class AccountStore: ObservableObject {
     }
 
     private func cacheShelf(_ entries: [ShelfEntry], classID: Int) {
-        let directory = cacheDirectory
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        guard let data = try? JSONEncoder().encode(entries) else { return }
-        try? data.write(to: cacheURL(for: classID), options: .atomic)
+        DiskSnapshotStore.save(entries, to: cacheURL(for: classID))
 
         // Counts are cached alongside so the chips are right on next launch.
         if var counts = UserDefaults.standard.dictionary(forKey: countsKey) as? [String: Int] {

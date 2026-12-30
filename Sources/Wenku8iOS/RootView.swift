@@ -34,6 +34,10 @@ struct RootView: View {
         }
     }
 
+    #if DEBUG
+    private static var didRunLoginHook = false
+    #endif
+
     var body: some View {
         // The system tab bar is used deliberately. On iOS 26/27 `TabView` renders
         // the floating Liquid Glass bar (the same one Music and App Store use),
@@ -70,7 +74,9 @@ struct RootView: View {
             #if DEBUG
             // `WENKU8_SHOW_LOGIN=1` opens the login sheet on launch, so it can be looked at
             // without driving the UI.
-            if ProcessInfo.processInfo.environment["WENKU8_SHOW_LOGIN"] != nil {
+            if !Self.didRunLoginHook,
+               ProcessInfo.processInfo.environment["WENKU8_SHOW_LOGIN"] != nil {
+                Self.didRunLoginHook = true
                 showLogin = true
             }
             #endif

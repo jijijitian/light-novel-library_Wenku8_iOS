@@ -349,7 +349,7 @@ struct OfflineLibraryView: View {
         let volumes = storedVolumes(entry).count
         var parts = ["\(held)/\(total) 章"]
         if volumes > 0 { parts.append("\(volumes) 卷") }
-        parts.append(formatBytes(entry.bytes))
+        parts.append(Formatters.bytes(entry.bytes))
         return parts.joined(separator: " · ")
     }
 
@@ -392,7 +392,7 @@ struct OfflineLibraryView: View {
                         }
                     }
 
-                    Text("共 \(entries.count) 本 · \(formatBytes(totalBytes))")
+                    Text("共 \(entries.count) 本 · \(Formatters.bytes(totalBytes))")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -418,12 +418,6 @@ struct OfflineLibraryView: View {
             }
         }
         localCovers = covers
-    }
-
-    private func formatBytes(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
     }
 }
 

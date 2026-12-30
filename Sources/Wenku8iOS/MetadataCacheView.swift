@@ -97,6 +97,7 @@ struct MetadataCacheView: View {
                                     } label: {
                                         PanelRow {
                                             Label("清除全部", systemImage: "trash")
+                                                .foregroundStyle(.red)
                                             Spacer(minLength: 0)
                                         }
                                     }
@@ -414,7 +415,7 @@ struct MetadataCacheView: View {
         if !entry.storedChapterIDs.isEmpty {
             parts.append("\(entry.storedChapterIDs.count) 章")
         }
-        parts.append(formatBytes(entry.bytes))
+        parts.append(Formatters.bytes(entry.bytes))
         return parts.joined(separator: " · ")
     }
 
@@ -443,7 +444,7 @@ struct MetadataCacheView: View {
     }
 
     private var totalLabel: String {
-        formatBytes(entries.reduce(0) { $0 + $1.bytes })
+        Formatters.bytes(entries.reduce(0) { $0 + $1.bytes })
     }
 
     /// Removes a row without the bounce the alert used to cause.
@@ -488,11 +489,5 @@ struct MetadataCacheView: View {
             }
         }
         localCovers = covers
-    }
-
-    private func formatBytes(_ bytes: Int64) -> String {
-        let formatter = ByteCountFormatter()
-        formatter.countStyle = .file
-        return formatter.string(fromByteCount: bytes)
     }
 }

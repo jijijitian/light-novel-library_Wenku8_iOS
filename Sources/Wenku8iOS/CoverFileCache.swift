@@ -21,6 +21,8 @@ final class CoverFileCache: @unchecked Sendable {
     /// outage does not break a cover forever while still avoiding tight retry loops.
     private var failed: [String: Date] = [:]
     private let failedTTL: TimeInterval = 60
+    private let maxDiskBytes: Int64 = 150 * 1024 * 1024
+    private var writesSinceTrim = 0
     private let lock = NSLock()
 
     private init() {
@@ -65,6 +67,7 @@ final class CoverFileCache: @unchecked Sendable {
 
         let file = directory.appendingPathComponent(Self.fileName(for: url))
         if let data = try? Data(contentsOf: file), let image = UIImage(data: data) {
+            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: file.path)
             memory.setObject(image, forKey: key)
             return image
         }
@@ -81,7 +84,60 @@ final class CoverFileCache: @unchecked Sendable {
 
         try? data.write(to: file, options: .atomic)
         memory.setObject(image, forKey: key)
+        scheduleTrimIfNeeded()
         return image
+    }
+
+    private func scheduleTrimIfNeeded() {
+        lock.lock()
+        writesSinceTrim += 1
+        let shouldTrim = writesSinceTrim >= 25
+        if shouldTrim { writesSinceTrim = 0 }
+        lock.unlock()
+        guard shouldTrim else { return }
+
+        let dir = directory
+        let limit = maxDiskBytes
+        Task.detached(priority: .utility) {
+            Self.trimDiskCache(in: dir, maxBytes: limit)
+        }
+    }
+
+    /// Evicts the least-recently-used cover files once the cache exceeds `maxBytes`.
+    private static func trimDiskCache(in directory: URL, maxBytes: Int64) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directory,
+            includingPropertiesForKeys: keys,
+            options: [.skipsHiddenFiles]
+        ) else { return }
+
+        struct Entry {
+            let url: URL
+            let size: Int64
+            let modified: Date
+        }
+
+        var entries: [Entry] = []
+        var total: Int64 = 0
+        for url in urls {
+            guard let vals = try? url.resourceValues(forKeys: Set(keys)),
+                  vals.isRegularFile == true else { continue }
+            let size = Int64(vals.fileSize ?? 0)
+            let modified = vals.contentModificationDate ?? .distantPast
+            entries.append(Entry(url: url, size: size, modified: modified))
+            total += size
+        }
+
+        guard total > maxBytes else { return }
+        let target = Int64(Double(maxBytes) * 0.8)
+        entries.sort { $0.modified < $1.modified }
+        for entry in entries {
+            guard total > target else { break }
+            try? fm.removeItem(at: entry.url)
+            total -= entry.size
+        }
     }
 
     private func isRecentlyFailed(_ key: String) -> Bool {

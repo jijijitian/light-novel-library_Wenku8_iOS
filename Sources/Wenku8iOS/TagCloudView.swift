@@ -100,18 +100,11 @@ struct TagCloudView: View {
     }
 
     private static var snapshotURL: URL {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )) ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("TagCloudSnapshot.json")
+        DiskSnapshotStore.fileURL(named: "TagCloudSnapshot.json")
     }
 
     private func restore() {
-        guard let data = try? Data(contentsOf: Self.snapshotURL),
-              let snapshot = try? JSONDecoder().decode(CloudSnapshot.self, from: data) else {
+        guard let snapshot = DiskSnapshotStore.load(CloudSnapshot.self, from: Self.snapshotURL) else {
             return
         }
         groups = snapshot.groups
@@ -122,8 +115,7 @@ struct TagCloudView: View {
     private func store() {
         guard !groups.isEmpty else { return }
         let snapshot = CloudSnapshot(savedAt: Date(), groups: groups, guide: guide)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: Self.snapshotURL, options: .atomic)
+        DiskSnapshotStore.save(snapshot, to: Self.snapshotURL)
         savedAt = snapshot.savedAt
     }
 

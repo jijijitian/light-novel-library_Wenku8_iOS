@@ -126,6 +126,12 @@ public actor OfflineStore {
             self.root = base.appendingPathComponent("Offline", isDirectory: true)
         }
         try? FileManager.default.createDirectory(at: self.root, withIntermediateDirectories: true)
+        #if !os(Linux)
+        var excluded = self.root
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? excluded.setResourceValues(values)
+        #endif
     }
 
     // MARK: - Paths

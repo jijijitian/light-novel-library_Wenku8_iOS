@@ -74,6 +74,10 @@ struct SearchView: View {
     @StateObject private var model = SearchViewModel()
     @FocusState private var focused: Bool
 
+    #if DEBUG
+    private static var didRunSearchHook = false
+    #endif
+
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -112,7 +116,9 @@ struct SearchView: View {
             #if DEBUG
             // `WENKU8_OPEN_SEARCH=电波女` runs one search on launch, so the result list and
             // its paging can be checked without typing into the field.
-            if let raw = ProcessInfo.processInfo.environment["WENKU8_OPEN_SEARCH"], !raw.isEmpty {
+            if !Self.didRunSearchHook,
+               let raw = ProcessInfo.processInfo.environment["WENKU8_OPEN_SEARCH"], !raw.isEmpty {
+                Self.didRunSearchHook = true
                 model.keyword = raw
                 submit()
             }

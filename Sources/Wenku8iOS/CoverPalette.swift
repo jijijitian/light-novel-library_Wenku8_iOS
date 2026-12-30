@@ -15,7 +15,11 @@ struct CoverPalette: Equatable {
     /// Whether the reader wants pages tinted by their covers.
     static let storageKey = "appearance.coverTint"
 
-    private static let cache = NSCache<NSString, CacheBox>()
+    private static let cache: NSCache<NSString, CacheBox> = {
+        let cache = NSCache<NSString, CacheBox>()
+        cache.countLimit = 120
+        return cache
+    }()
 
     private final class CacheBox {
         let palette: CoverPalette
@@ -27,14 +31,16 @@ struct CoverPalette: Equatable {
         let key = "\(novelID)" as NSString
         if let box = cache.object(forKey: key) { return box.palette }
 
-        var data: Data?
+        let uiImage: UIImage?
         if let local = await OfflineStore.shared.storedCoverURL(for: novelID) {
-            data = try? Data(contentsOf: local)
+            uiImage = await CoverFileCache.shared.image(for: local)
         } else if let remoteURL {
-            data = try? await URLSession.shared.data(from: remoteURL).0
+            uiImage = await CoverFileCache.shared.image(for: remoteURL)
+        } else {
+            uiImage = nil
         }
-        guard let data, let image = UIImage(data: data)?.cgImage,
-              let palette = palette(from: image) else { return nil }
+        guard let cgImage = uiImage?.cgImage,
+              let palette = palette(from: cgImage) else { return nil }
         cache.setObject(CacheBox(palette), forKey: key)
         return palette
     }

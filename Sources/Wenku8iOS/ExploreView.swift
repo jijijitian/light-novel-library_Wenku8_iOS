@@ -154,18 +154,11 @@ struct ExploreView: View {
     }
 
     private static var snapshotURL: URL {
-        let base = (try? FileManager.default.url(
-            for: .applicationSupportDirectory,
-            in: .userDomainMask,
-            appropriateFor: nil,
-            create: true
-        )) ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        return base.appendingPathComponent("ExploreSnapshot.json")
+        DiskSnapshotStore.fileURL(named: "ExploreSnapshot.json")
     }
 
     private func restore() {
-        guard let data = try? Data(contentsOf: Self.snapshotURL),
-              let snapshot = try? JSONDecoder().decode(ExploreSnapshot.self, from: data) else {
+        guard let snapshot = DiskSnapshotStore.load(ExploreSnapshot.self, from: Self.snapshotURL) else {
             return
         }
         blocks = snapshot.blocks
@@ -175,8 +168,7 @@ struct ExploreView: View {
     private func store() {
         guard !blocks.isEmpty else { return }
         let snapshot = ExploreSnapshot(savedAt: Date(), blocks: blocks)
-        guard let data = try? JSONEncoder().encode(snapshot) else { return }
-        try? data.write(to: Self.snapshotURL, options: .atomic)
+        DiskSnapshotStore.save(snapshot, to: Self.snapshotURL)
         savedAt = snapshot.savedAt
     }
 
