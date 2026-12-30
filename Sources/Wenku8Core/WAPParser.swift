@@ -115,7 +115,7 @@ public enum WAPParser {
 
         if let cidText = firstMatch(#"readchapter\.php\?aid=\d+&amp;cid=(\d+)"#, in: body),
            let cid = Int(cidText) {
-            let titlePattern = #"readchapter\.php\?aid=\d+&amp;cid=\#(cid)""[^>]*>([^<]+)</a>"#
+            let titlePattern = #"readchapter\.php\?aid=\d+&amp;cid=\#(cid)"[^>]*>([^<]+)</a>"#
             let title = firstMatch(titlePattern, in: body).map { Markup.decodeEntities($0) } ?? ""
             detail.latestChapter = ChapterLink(id: cid, title: title)
         }
@@ -179,10 +179,10 @@ public enum WAPParser {
     }
 
     public static func chapterContent(_ html: String, aid: Int, cid: Int) -> ChapterContent {
-        let (_, total) = pagination(html)
+        let (current, total) = pagination(html)
         var blocks: [ChapterContent.Block] = []
 
-        if let range = html.range(of: "[1/") {
+        if let range = html.range(of: "[\(current)/") ?? html.range(of: "[1/") {
             let headerEnd = html.range(of: "<br/>", options: [], range: range.lowerBound..<html.endIndex)
             if let headerEnd {
                 let tail = String(html[headerEnd.upperBound...])

@@ -67,11 +67,11 @@ struct AccountView: View {
                     } label: {
                         PanelRow {
                             Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+                                .foregroundStyle(.red)
                             Spacer(minLength: 0)
                         }
                     }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.red)
                 }
             } else {
                 Panel {

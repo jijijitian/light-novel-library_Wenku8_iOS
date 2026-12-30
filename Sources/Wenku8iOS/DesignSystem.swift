@@ -145,6 +145,7 @@ struct CoverImage: View {
     var url: URL?
 
     @State private var image: UIImage?
+    @State private var loadedURL: URL?
     @State private var isLoading = false
 
     var body: some View {
@@ -175,11 +176,18 @@ struct CoverImage: View {
     }
 
     private func load() async {
-        guard image == nil, let url else { return }
+        guard let url else {
+            image = nil
+            loadedURL = nil
+            return
+        }
+        if loadedURL == url, image != nil { return }
+        image = nil
         isLoading = true
         let loaded = await CoverFileCache.shared.image(for: url)
         isLoading = false
         guard !Task.isCancelled else { return }
+        loadedURL = url
         withAnimation(.easeOut(duration: 0.18)) { image = loaded }
     }
 

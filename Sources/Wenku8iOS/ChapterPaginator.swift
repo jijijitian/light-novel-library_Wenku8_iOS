@@ -48,16 +48,18 @@ enum ChapterPaginator {
         var pendingText: [String] = []
         var paraStarts: [Int] = []
         var buffer = NSMutableAttributedString()
+        var bufferHasOnlyTitle = false
         if !trimmedTitle.isEmpty {
             let display = indent > 0 ? "\u{3000}\u{3000}" + trimmedTitle : trimmedTitle
             pendingText.append(display)
             paraStarts.append(0)
+            bufferHasOnlyTitle = true
             buffer.append(NSAttributedString(
                 string: display,
                 attributes: attributes(
                     fontSize: fontSize,
                     lineSpacing: lineSpacing,
-                    indent: indent,
+                    indent: 0,
                     textColor: textColor,
                     paragraphSpacing: paragraphSpacing,
                     fontOverride: titleFont
@@ -80,6 +82,7 @@ enum ChapterPaginator {
             guard !buffer.string.isEmpty else {
                 pendingText = []
                 paraStarts = []
+                bufferHasOnlyTitle = false
                 return
             }
             pages.append(contentsOf: splitAttributed(
@@ -88,13 +91,14 @@ enum ChapterPaginator {
                 size: size,
                 fontSize: fontSize,
                 lineSpacing: lineSpacing,
-                indent: indent,
+                indent: 0,
                 textColor: textColor,
                 paragraphSpacing: paragraphSpacing
             ))
             pendingText = []
             paraStarts = []
             buffer = NSMutableAttributedString()
+            bufferHasOnlyTitle = false
         }
 
         for block in blocks {
@@ -102,19 +106,15 @@ enum ChapterPaginator {
             case .paragraph(let text):
                 let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !trimmed.isEmpty else { continue }
-                // The indent is part of the string, matching how the vertical
-                // reader renders it. Using `firstLineHeadIndent` here measured the
-                // text with an indent the SwiftUI renderer never applied, so pages
-                // were paginated for text that did not match what was drawn — the
-                // indent simply looked missing in paged mode.
                 let display = indent > 0 ? "\u{3000}\u{3000}" + trimmed : trimmed
                 pendingText.append(display)
                 paraStarts.append(buffer.length)
+                bufferHasOnlyTitle = false
                 buffer.append(attributedParagraph(
                     display,
                     fontSize: fontSize,
                     lineSpacing: lineSpacing,
-                    indent: indent,
+                    indent: 0,
                     textColor: textColor,
                     paragraphSpacing: paragraphSpacing
                 ))
@@ -129,17 +129,14 @@ enum ChapterPaginator {
                     )
                 ))
             case .image(let url):
-                // An illustration never splits and never shares a page with prose. Anything
-                // already buffered becomes its own page first — except when that buffer holds
-                // only the chapter title, which is one short line: an illustration chapter
-                // then shows its picture under the title instead of on a blank second page.
                 if buffer.length > 0 {
-                    if pendingText.count == 1, buffer.string.contains(trimmedTitle) {
+                    if bufferHasOnlyTitle {
                         // Keep the title with the picture that follows it.
                         pages.append([.paragraph(trimmedTitle), .image(url)])
                         pendingText = []
                         paraStarts = []
                         buffer = NSMutableAttributedString()
+                        bufferHasOnlyTitle = false
                         continue
                     }
                     flushText()
@@ -179,17 +176,18 @@ enum ChapterPaginator {
             let range = CFRange(location: location, length: 0)
             let frame = CTFramesetterCreateFrame(framesetter, range, path, nil)
             let visible = CTFrameGetVisibleStringRange(frame)
-            var length = visible.length
-            if length <= 0 { break }
+            let visibleLength = visible.length
+            if visibleLength <= 0 { break }
 
-            // Trim the trailing newline so the page's last paragraph is not
-            // followed by an empty line.
+            // Trim the trailing newline/space for display while still advancing strictly
+            // forward so a whitespace-only slice can never loop forever.
             var text = (attributed.string as NSString).substring(
-                with: NSRange(location: location, length: length)
+                with: NSRange(location: location, length: visibleLength)
             )
+            var trimmedLength = visibleLength
             while text.hasSuffix("\n") || text.hasSuffix(" ") {
                 text.removeLast()
-                length -= 1
+                trimmedLength -= 1
             }
             if !text.isEmpty {
                 pages.append(text
@@ -198,7 +196,8 @@ enum ChapterPaginator {
                     .map { .paragraph($0) }
                 )
             }
-            location += length
+            let advance = trimmedLength > 0 ? trimmedLength : visibleLength
+            location += max(advance, 1)
             if location >= total { break }
             // Skip the newline the previous page ended on.
             while location < total,

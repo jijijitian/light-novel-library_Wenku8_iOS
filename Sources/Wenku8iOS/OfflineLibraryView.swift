@@ -8,7 +8,7 @@ import Wenku8Core
 /// its own. Deleting a volume frees its space without discarding the book.
 struct OfflineLibraryView: View {
     @EnvironmentObject private var router: AppRouter
-    @StateObject private var manager = OfflineDownloadManager.shared
+    @ObservedObject private var manager = OfflineDownloadManager.shared
     @State private var entries: [OfflineStore.Entry] = []
     @State private var totalBytes: Int64 = 0
     @State private var expanded: Set<Int> = []
@@ -169,10 +169,15 @@ struct OfflineLibraryView: View {
                 let parts = pick.split(separator: ":", maxSplits: 1)
                 guard parts.count == 2, let aid = Int(parts[0]) else { continue }
                 let volumeID = String(parts[1])
-                guard let entry = entries.first(where: { $0.novelID == aid }),
-                      let volume = entry.volumes?.first(where: { $0.id == volumeID })
-                else { continue }
-                let held = Set(volume.chapters.map(\.id)).intersection(entry.storedChapterIDs)
+                guard let entry = entries.first(where: { $0.novelID == aid }) else { continue }
+                let held: Set<Int>
+                if let volume = entry.volumes?.first(where: { $0.id == volumeID }) {
+                    held = Set(volume.chapters.map(\.id)).intersection(entry.storedChapterIDs)
+                } else if volumeID == "legacy" {
+                    held = entry.storedChapterIDs
+                } else {
+                    continue
+                }
                 _ = await OfflineStore.shared.deleteChapters(held, for: aid)
             }
             await refresh()
@@ -405,7 +410,7 @@ struct OfflineLibraryView: View {
         // Downloads only. A book that was opened once has cached metadata but no chapters,
         // and listing it here claimed a download that never happened.
         entries = await OfflineStore.shared.downloadedEntries()
-        totalBytes = await OfflineStore.shared.totalBytes()
+        totalBytes = entries.reduce(0) { $0 + $1.bytes }
         var covers: [Int: URL] = [:]
         for entry in entries {
             if let url = await OfflineStore.shared.coverURL(for: entry.novelID) {
@@ -501,6 +506,8 @@ struct StoredBookRow: View {
                 // hand fills this in — the same rule in both directions.
                 if isSelecting {
                     tick(isOn: allPicked)
+                        .contentShape(Rectangle())
+                        .onTapGesture { onPickBook() }
                 }
                 header(live)
                     // The cache rows share one height with the metadata list, so the two read as

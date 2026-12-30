@@ -8,6 +8,8 @@ public enum TextDecoding {
             return String(decoding: data.dropFirst(3), as: UTF8.self)
         }
 
+        // Some site pages (and saved UTF-8 copies) carry a `<meta charset="gbk">` tag
+        // while actually delivering valid UTF-8 bytes, so strict UTF-8 must be tried first.
         if let text = String(data: data, encoding: .utf8), !text.contains("\u{FFFD}") {
             return text
         }
@@ -29,8 +31,12 @@ public enum TextDecoding {
         let lowered = ascii.lowercased()
         return lowered.contains("charset=gbk")
             || lowered.contains("charset=\"gbk\"")
+            || lowered.contains("charset='gbk'")
             || lowered.contains("charset=gb2312")
             || lowered.contains("charset=\"gb2312\"")
+            || lowered.contains("charset='gb2312'")
+            || lowered.contains("charset=gb18030")
+            || lowered.contains("charset=\"gb18030\"")
     }
 
     /// Percent-encodes a string in GBK, for the parts of the site that still require it.
@@ -83,10 +89,13 @@ public enum TextDecoding {
                table[tableIndex] != 0,
                let scalar = Unicode.Scalar(UInt32(table[tableIndex])) {
                 scalars.append(scalar)
+                index += 2
             } else {
                 scalars.append("\u{FFFD}")
+                // Per WHATWG GBK spec, if the trail byte is ASCII (< 0x80), prepend it back
+                // so a stray lead byte does not swallow HTML delimiters or newlines.
+                index += trail < 0x80 ? 1 : 2
             }
-            index += 2
         }
         return String(String.UnicodeScalarView(scalars))
     }
@@ -161,9 +170,10 @@ enum GBKTable {
         }
         var table = [UInt16](repeating: 0, count: data.count / 2)
         data.withUnsafeBytes { raw in
-            let base = raw.bindMemory(to: UInt16.self)
             for index in table.indices {
-                table[index] = UInt16(littleEndian: base[index])
+                let lo = UInt16(raw[index * 2])
+                let hi = UInt16(raw[index * 2 + 1])
+                table[index] = lo | (hi << 8)
             }
         }
         return table

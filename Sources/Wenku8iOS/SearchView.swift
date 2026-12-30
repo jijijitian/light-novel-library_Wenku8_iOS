@@ -15,6 +15,7 @@ final class SearchViewModel: ObservableObject {
 
     private let service: NovelService
     private var task: Task<Void, Never>?
+    private var generation = 0
 
     init(service: NovelService = NovelService()) {
         self.service = service
@@ -24,9 +25,11 @@ final class SearchViewModel: ObservableObject {
         let query = SearchQuery(keyword: keyword, field: field)
         let trimmed = query.keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
+        generation &+= 1
+        let mine = generation
         task?.cancel()
         task = Task { [weak self] in
-            await self?.perform(query)
+            await self?.perform(query, generation: mine)
         }
     }
 
@@ -36,16 +39,18 @@ final class SearchViewModel: ObservableObject {
         submit()
     }
 
-    func perform(_ query: SearchQuery) async {
-        guard !isSearching else { return }
+    func perform(_ query: SearchQuery, generation mine: Int) async {
         isSearching = true
         error = nil
-        defer { isSearching = false }
+        defer {
+            if generation == mine { isSearching = false }
+        }
         // `restart`, not `start`: a new keyword is a different result set, and `start` keeps
         // whatever the previous search left on screen.
         await pages.restart { page in
             try await self.service.searchPage(query, page: page)
         }
+        guard generation == mine else { return }
         results = pages.novels
         if pages.novels.isEmpty, let failure = pages.error {
             self.error = failure
@@ -54,7 +59,9 @@ final class SearchViewModel: ObservableObject {
     }
 
     func clear() {
+        generation &+= 1
         task?.cancel()
+        isSearching = false
         results = []
         error = nil
         hasSearched = false

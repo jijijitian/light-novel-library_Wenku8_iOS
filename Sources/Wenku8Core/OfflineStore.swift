@@ -1,5 +1,4 @@
 import Foundation
-import Wenku8Core
 
 /// Downloads whole books to disk so they read without a network.
 ///
@@ -69,10 +68,14 @@ public actor OfflineStore {
         public var id: Int { novelID }
         public var progress: Double {
             guard !chapterIDs.isEmpty else { return 0 }
-            return Double(storedChapterIDs.count) / Double(chapterIDs.count)
+            let known = Set(chapterIDs)
+            let stored = storedChapterIDs.intersection(known).count
+            return min(1.0, Double(stored) / Double(chapterIDs.count))
         }
         public var isComplete: Bool {
-            !chapterIDs.isEmpty && storedChapterIDs.count >= chapterIDs.count
+            guard !chapterIDs.isEmpty else { return false }
+            let known = Set(chapterIDs)
+            return storedChapterIDs.intersection(known).count >= known.count
         }
 
         /// Whether anything of this book is actually on disk to read.
@@ -251,7 +254,9 @@ public actor OfflineStore {
     ) {
         try? fileManager.createDirectory(at: chaptersDirectory(for: aid), withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(content) else { return }
-        try? data.write(to: chapterURL(for: aid, cid: content.chapterID), options: .atomic)
+        guard (try? data.write(to: chapterURL(for: aid, cid: content.chapterID), options: .atomic)) != nil else {
+            return
+        }
 
         guard var entry = entry(for: aid) else { return }
         if awaitingPictures {
@@ -263,12 +268,14 @@ public actor OfflineStore {
             entry.pendingPictureIDs = pending
             entry.storedChapterIDs.remove(content.chapterID)
         } else {
-            guard entry.storedChapterIDs.insert(content.chapterID).inserted else { return }
+            let inserted = entry.storedChapterIDs.insert(content.chapterID).inserted
             var pending = entry.pendingPictureIDs ?? []
-            pending.remove(content.chapterID)
+            let wasPending = pending.remove(content.chapterID) != nil
+            guard inserted || wasPending else { return }
             entry.pendingPictureIDs = pending
         }
         entry.updatedAt = Date()
+        entry.bytes = usedBytes(for: aid)
         saveManifest(entry)
     }
 
@@ -280,6 +287,7 @@ public actor OfflineStore {
         entry.pendingPictureIDs = pending
         entry.storedChapterIDs.insert(cid)
         entry.updatedAt = Date()
+        entry.bytes = usedBytes(for: aid)
         saveManifest(entry)
     }
 
@@ -291,15 +299,22 @@ public actor OfflineStore {
     /// The `novelID` of the book whose manifest changed, in the notification's user info.
     public static let manifestNovelIDKey = "novelID"
 
+    private func notifyManifestChanged(for aid: Int?) {
+        DispatchQueue.main.async {
+            let userInfo: [AnyHashable: Any]? = aid.map { [Self.manifestNovelIDKey: $0] }
+            NotificationCenter.default.post(
+                name: Self.manifestDidChangeNotification,
+                object: nil,
+                userInfo: userInfo
+            )
+        }
+    }
+
     public func saveManifest(_ entry: Entry) {
         try? fileManager.createDirectory(at: directory(for: entry.novelID), withIntermediateDirectories: true)
         guard let data = try? JSONEncoder().encode(entry) else { return }
         try? data.write(to: manifestURL(for: entry.novelID), options: .atomic)
-        NotificationCenter.default.post(
-            name: Self.manifestDidChangeNotification,
-            object: nil,
-            userInfo: [Self.manifestNovelIDKey: entry.novelID]
-        )
+        notifyManifestChanged(for: entry.novelID)
     }
 
     public func saveImage(_ data: Data, for aid: Int, remote: URL) {
@@ -336,22 +351,48 @@ public actor OfflineStore {
     @discardableResult
     public func deleteChapters(_ chapterIDs: Set<Int>, for aid: Int) -> Int {
         guard var entry = entry(for: aid) else { return 0 }
+        var pending = entry.pendingPictureIDs ?? []
         var removed = 0
-        for cid in chapterIDs where entry.storedChapterIDs.contains(cid) {
+        var changed = false
+        for cid in chapterIDs {
+            let wasTracked = entry.storedChapterIDs.remove(cid) != nil
+            let wasPending = pending.remove(cid) != nil
             if (try? fileManager.removeItem(at: chapterURL(for: aid, cid: cid))) != nil {
                 removed += 1
+                changed = true
+            } else if wasTracked || wasPending {
+                changed = true
             }
-            entry.storedChapterIDs.remove(cid)
         }
-        guard removed > 0 else { return 0 }
+        guard changed else { return 0 }
+        entry.pendingPictureIDs = pending
+        pruneUnusedImages(for: aid, keepingChapters: entry.storedChapterIDs.union(pending))
         entry.updatedAt = Date()
         entry.bytes = usedBytes(for: aid)
         saveManifest(entry)
         return removed
     }
 
+    private func pruneUnusedImages(for aid: Int, keepingChapters cids: Set<Int>) {
+        let imgDir = imagesDirectory(for: aid)
+        guard let files = try? fileManager.contentsOfDirectory(atPath: imgDir.path),
+              !files.isEmpty else { return }
+        var referenced = Set<String>()
+        for cid in cids {
+            guard let data = try? Data(contentsOf: chapterURL(for: aid, cid: cid)),
+                  let chapter = try? JSONDecoder().decode(ChapterContent.self, from: data) else { continue }
+            for case .image(let url) in chapter.blocks {
+                referenced.insert(Self.imageFileName(for: url))
+            }
+        }
+        for file in files where !referenced.contains(file) {
+            try? fileManager.removeItem(at: imgDir.appendingPathComponent(file))
+        }
+    }
+
     public func delete(_ aid: Int) {
         try? fileManager.removeItem(at: directory(for: aid))
+        notifyManifestChanged(for: aid)
     }
 
     /// Bytes currently used on disk by one book.
@@ -367,6 +408,7 @@ public actor OfflineStore {
     public func removeAll() {
         try? fileManager.removeItem(at: root)
         try? fileManager.createDirectory(at: root, withIntermediateDirectories: true)
+        notifyManifestChanged(for: nil)
     }
 
     private static func size(of url: URL, fileManager: FileManager) -> Int64 {
@@ -421,7 +463,7 @@ public actor OfflineStore {
             saveManifest(entry)
             return
         }
-        saveManifest(Entry(
+        var fresh = Entry(
             novelID: detail.id,
             title: detail.title,
             author: detail.author.isEmpty ? nil : detail.author,
@@ -430,16 +472,20 @@ public actor OfflineStore {
             storedChapterIDs: [],
             coverFile: coverFile,
             updatedAt: Date(),
-            // Was a literal zero, which is why every metadata-only book reported Zero KB — the
-            // cover and the manifest are on disk and take space.
-            bytes: usedBytes(for: detail.id),
+            bytes: 0,
             detail: detail
-        ))
+        )
+        saveManifest(fresh)
+        let measured = usedBytes(for: detail.id)
+        if measured > 0 {
+            fresh.bytes = measured
+            saveManifest(fresh)
+        }
     }
 
     /// Books whose metadata is cached but which have no downloaded chapters.
     public func metadataOnlyEntries() -> [Entry] {
-        entries().filter { $0.chapterIDs.isEmpty && $0.detail != nil }
+        entries().filter { !$0.hasDownloadedChapters && $0.detail != nil }
     }
 
     /// Records the cover file for a book that already has a manifest.
@@ -456,9 +502,9 @@ public actor OfflineStore {
     public func cacheVolumes(_ volumes: [Volume], for aid: Int) async {
         guard var entry = entry(for: aid) else { return }
         entry.volumes = volumes
-        // Keep the flat chapter list in step so progress and downloads still work.
+        // Keep the flat chapter list in step so ongoing novels pick up new chapters.
         let chapters = volumes.flatMap(\.chapters)
-        if entry.chapterIDs.isEmpty {
+        if !chapters.isEmpty {
             entry.chapterIDs = chapters.map(\.id)
             var titles: [Int: String] = [:]
             for chapter in chapters { titles[chapter.id] = chapter.title }
@@ -469,7 +515,6 @@ public actor OfflineStore {
         saveManifest(entry)
     }
 
-    /// The stored catalogue for a book, when one was cached.
     /// Stores the first page of a book's reviews.
     public func cacheReviews(
         _ reviews: [NovelReview],
@@ -482,6 +527,7 @@ public actor OfflineStore {
         entry.reviewsPage = page
         entry.reviewsTotalPages = totalPages
         entry.updatedAt = Date()
+        entry.bytes = usedBytes(for: aid)
         saveManifest(entry)
     }
 
@@ -543,21 +589,23 @@ public actor OfflineStore {
         // Every field the manifest already holds has to be carried over: this value
         // replaces the manifest wholesale, so anything omitted is deleted. The catalogue
         // was missing here, and starting a download wiped the cached one.
-        var entry = Entry(
+        let entry = Entry(
             novelID: detail.id,
             title: detail.title,
             author: detail.author.isEmpty ? nil : detail.author,
             chapterIDs: chapters.map(\.id),
             chapterTitles: titles,
             storedChapterIDs: existing?.storedChapterIDs ?? [],
+            pendingPictureIDs: existing?.pendingPictureIDs,
             coverFile: coverFile ?? existing?.coverFile,
             updatedAt: Date(),
             bytes: usedBytes(for: detail.id),
-            detail: detail
+            detail: detail,
+            volumes: volumes.isEmpty ? existing?.volumes : volumes,
+            reviews: existing?.reviews,
+            reviewsTotalPages: existing?.reviewsTotalPages,
+            reviewsPage: existing?.reviewsPage
         )
-        // A partial download passes the full catalogue; a re-download that somehow has
-        // none keeps whatever was stored rather than clearing it.
-        entry.volumes = volumes.isEmpty ? existing?.volumes : volumes
         return entry
     }
 }

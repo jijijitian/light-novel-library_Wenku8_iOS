@@ -343,7 +343,7 @@ struct NativePager<Page: View>: UIViewRepresentable {
             _ gestureRecognizer: UIGestureRecognizer,
             shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer
         ) -> Bool {
-            true
+            false
         }
     }
 

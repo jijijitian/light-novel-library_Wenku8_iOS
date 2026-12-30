@@ -105,10 +105,17 @@ final class AccountStore: ObservableObject {
         setUserName(nil)
         remoteNovels = []
         remoteShelf = []
+        shelfGroupCounts = [:]
+        isShowingCachedShelf = false
+        shelfGeneration &+= 1
         lastError = nil
         profile = nil
         UserDefaults.standard.removeObject(forKey: Self.profileKey)
+        UserDefaults.standard.removeObject(forKey: countsKey)
+        try? FileManager.default.removeItem(at: cacheDirectory)
     }
+
+    private var shelfGeneration = 0
 
     // MARK: - Profile
 
@@ -251,6 +258,8 @@ final class AccountStore: ObservableObject {
     /// whole list.
     func refreshShelfBookInfo(limit: Int = 4) async {
         guard !remoteShelf.isEmpty else { return }
+        let startGroup = selectedShelfClass
+        let startGen = shelfGeneration
         var updated = remoteShelf
         var touched = 0
         var visited = 0
@@ -259,6 +268,7 @@ final class AccountStore: ObservableObject {
             visited += 1
             let aid = updated[index].novel.id
             guard let detail = await service.refreshBookInfo(aid: aid) else { continue }
+            guard selectedShelfClass == startGroup, shelfGeneration == startGen else { return }
             if updated[index].novel.title != detail.title
                 || updated[index].novel.author != (detail.author.isEmpty ? nil : detail.author) {
                 updated[index].novel.title = detail.title
@@ -266,6 +276,7 @@ final class AccountStore: ObservableObject {
                 touched += 1
             }
         }
+        guard selectedShelfClass == startGroup, shelfGeneration == startGen else { return }
         shelfRefreshCursor = (shelfRefreshCursor + visited) % max(updated.count, 1)
         if touched > 0 {
             remoteShelf = updated
@@ -274,17 +285,18 @@ final class AccountStore: ObservableObject {
     }
 
     /// Pulls the site's bookcase so the app can show it next to the local shelf.
-    ///
-    /// Reading the groups and the selected group's rows happens on every sync: the
-    /// group list carries per-group counts, and only the request we just made has an
-    /// accurate figure for the group it rendered.
     func syncShelf() async {
-        guard isSignedIn, !isSyncingShelf else { return }
+        guard isSignedIn else { return }
+        let targetClass = selectedShelfClass
+        let gen = shelfGeneration
         isSyncingShelf = true
-        defer { isSyncingShelf = false }
+        defer {
+            if shelfGeneration == gen { isSyncingShelf = false }
+        }
 
-        if let page = try? await service.remoteShelfPage(classID: selectedShelfClass) {
-            apply(page: page, classID: selectedShelfClass)
+        if let page = try? await service.remoteShelfPage(classID: targetClass) {
+            guard isSignedIn, selectedShelfClass == targetClass, shelfGeneration == gen else { return }
+            apply(page: page, classID: targetClass)
         }
     }
 
@@ -383,14 +395,17 @@ final class AccountStore: ObservableObject {
     /// Restores what was cached from a previous launch, for the whole app to show
     /// before the first network call returns.
     func restoreCachedShelf() {
-        if let counts = UserDefaults.standard.dictionary(forKey: countsKey) as? [String: Int] {
+        if shelfGroupCounts.isEmpty,
+           let counts = UserDefaults.standard.dictionary(forKey: countsKey) as? [String: Int] {
             shelfGroupCounts = Dictionary(
                 uniqueKeysWithValues: counts.compactMap { key, value in
                     Int(key).map { ($0, value) }
                 }
             )
         }
-        loadCachedShelf(classID: selectedShelfClass)
+        if remoteShelf.isEmpty {
+            loadCachedShelf(classID: selectedShelfClass)
+        }
     }
 
     /// Caches metadata for every book on the shelf, and drops metadata for books that
@@ -404,15 +419,16 @@ final class AccountStore: ObservableObject {
     /// - Parameter localIDs: books saved on the device, which keep their metadata.
     func syncShelfMetadata(localIDs: [Int]) async {
         guard isSignedIn else { return }
-        let shelfIDs = Set(remoteShelf.map(\.novel.id))
-        // Never touch a book that has chapters: those are downloads, not metadata.
-        let downloaded = await OfflineStore.shared.entries()
-            .filter { !$0.chapterIDs.isEmpty }
+        let shelfIDs = knownShelfBookIDs()
+        // Never touch a book that has downloaded chapters: those are downloads, not metadata.
+        let allEntries = await OfflineStore.shared.entries()
+        let downloaded = allEntries
+            .filter(\.hasDownloadedChapters)
             .map(\.novelID)
         let keep = shelfIDs.union(localIDs).union(downloaded)
 
-        for entry in await OfflineStore.shared.entries() {
-            guard entry.chapterIDs.isEmpty else { continue }
+        for entry in allEntries {
+            guard !entry.hasDownloadedChapters else { continue }
             if !keep.contains(entry.novelID) {
                 await OfflineStore.shared.delete(entry.novelID)
             }
@@ -464,15 +480,22 @@ final class AccountStore: ObservableObject {
             waited += 1
         }
         guard !isSyncingShelf else { return }
+        let targetClass = selectedShelfClass
+        let gen = shelfGeneration
         isSyncingShelf = true
-        defer { isSyncingShelf = false }
+        defer {
+            if shelfGeneration == gen { isSyncingShelf = false }
+        }
 
         // Show the cached group immediately, then replace it with the server's copy.
-        loadCachedShelf(classID: selectedShelfClass)
+        if remoteShelf.isEmpty {
+            loadCachedShelf(classID: targetClass)
+        }
 
-        let page = try? await service.remoteShelfPage(classID: selectedShelfClass)
+        let page = try? await service.remoteShelfPage(classID: targetClass)
+        guard isSignedIn, selectedShelfClass == targetClass, shelfGeneration == gen else { return }
         if let page {
-            apply(page: page, classID: selectedShelfClass)
+            apply(page: page, classID: targetClass)
         }
         let shelf = page?.entries ?? remoteShelf
 
@@ -506,14 +529,16 @@ final class AccountStore: ObservableObject {
         }
 
         // Re-read so the shelf reflects what the account now holds.
-        if let refreshed = try? await service.remoteShelfPage(classID: selectedShelfClass) {
-            apply(page: refreshed, classID: selectedShelfClass)
+        if let refreshed = try? await service.remoteShelfPage(classID: targetClass),
+           isSignedIn, selectedShelfClass == targetClass, shelfGeneration == gen {
+            apply(page: refreshed, classID: targetClass)
         }
     }
 
     /// Switches the visible group and reloads it.
     func selectShelfGroup(_ classID: Int) async {
         guard classID != selectedShelfClass else { return }
+        shelfGeneration &+= 1
         selectedShelfClass = classID
         // Cached contents first so switching feels instant; the fetch replaces them.
         remoteShelf = []
@@ -524,31 +549,48 @@ final class AccountStore: ObservableObject {
 
     /// Adds the book to the site's shelf, optionally into a group.
     ///
-    /// Returns a user-facing status string.
-    func addToRemoteShelf(_ novel: NovelSummary, classID: Int? = nil) async -> String {
-        guard isSignedIn else { return "请先登录文库账号" }
-        guard !pendingAdds.contains(novel.id) else { return "正在添加…" }
+    /// Returns whether the book is now stored on the remote shelf and a user-facing message.
+    func addToRemoteShelfWithStatus(
+        _ novel: NovelSummary,
+        classID: Int? = nil
+    ) async -> (storedRemotely: Bool, message: String) {
+        guard isSignedIn else { return (false, "请先登录文库账号") }
+        guard !pendingAdds.contains(novel.id) else { return (false, "正在添加…") }
         pendingAdds.insert(novel.id)
         defer { pendingAdds.remove(novel.id) }
         do {
             let result = try await service.addToBookcase(aid: novel.id, classID: classID)
-            await syncWithLocalShelf([])
             let groupName = classID.flatMap { id in
                 shelfGroups.first { $0.classID == id }?.title
             }
             switch result {
             case .succeeded:
-                return groupName.map { "已加入\($0)" } ?? "已加入文库云端书架"
-            case .alreadyPresent: return "这本书已在云端书架中"
-            case .shelfFull: return "云端书架已满"
-            case .notPresent, .notSignedIn: return "请先登录文库账号"
-            case .failed(let message): return message
+                if classID == nil || classID == selectedShelfClass {
+                    await syncWithLocalShelf([])
+                } else if let targetGroup = classID,
+                          let page = try? await service.remoteShelfPage(classID: targetGroup) {
+                    cacheShelf(page.entries, classID: targetGroup)
+                    shelfGroupCounts[targetGroup] = page.reportedCount ?? page.entries.count
+                }
+                return (true, groupName.map { "已加入\($0)" } ?? "已加入文库云端书架")
+            case .alreadyPresent:
+                return (true, "这本书已在云端书架中")
+            case .shelfFull: return (false, "云端书架已满")
+            case .notPresent, .notSignedIn: return (false, "请先登录文库账号")
+            case .failed(let message): return (false, message)
             }
         } catch Wenku8Error.needLogin {
-            return "登录已过期，请重新登录"
+            return (false, "登录已过期，请重新登录")
         } catch {
-            return (error as? LocalizedError)?.errorDescription ?? "添加失败，请稍后重试"
+            return (false, (error as? LocalizedError)?.errorDescription ?? "添加失败，请稍后重试")
         }
+    }
+
+    /// Adds the book to the site's shelf, optionally into a group.
+    ///
+    /// Returns a user-facing status string.
+    func addToRemoteShelf(_ novel: NovelSummary, classID: Int? = nil) async -> String {
+        await addToRemoteShelfWithStatus(novel, classID: classID).message
     }
 
     func removeFromRemoteShelf(_ novelID: Int) async -> String {

@@ -253,7 +253,7 @@ struct ReviewDetailSheet: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+                LazyVStack(alignment: .leading, spacing: 14) {
                     Text(review.topic)
                         .font(.headline)
                     if model.isLoading && model.posts.isEmpty {

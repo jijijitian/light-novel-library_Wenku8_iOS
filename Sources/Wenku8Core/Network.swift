@@ -87,8 +87,8 @@ public struct SiteEndpoints: Sendable {
 
     public static let `default` = SiteEndpoints()
 
-    public var primaryHost: String { hosts[0] }
-    public var primaryWAP: String { wapHosts[0] }
+    public var primaryHost: String { hosts.first ?? SiteDomain.net.host }
+    public var primaryWAP: String { wapHosts.first ?? "\(SiteDomain.net.host)/wap" }
 }
 
 public final class Wenku8Client: @unchecked Sendable {
@@ -107,7 +107,20 @@ public final class Wenku8Client: @unchecked Sendable {
 
     let session: URLSession
     let cookieStorage: HTTPCookieStorage
-    public var endpoints = SiteEndpoints.default
+    private let endpointsLock = NSLock()
+    private var _endpoints = SiteEndpoints.default
+    public var endpoints: SiteEndpoints {
+        get {
+            endpointsLock.lock()
+            defer { endpointsLock.unlock() }
+            return _endpoints
+        }
+        set {
+            endpointsLock.lock()
+            _endpoints = newValue
+            endpointsLock.unlock()
+        }
+    }
 
     /// Keeps the session's delegate alive; `URLSession` holds it weakly.
     private let redirectKeeper: RedirectKeeper
@@ -164,13 +177,17 @@ public final class Wenku8Client: @unchecked Sendable {
             guard let http = response as? HTTPURLResponse else {
                 throw Wenku8Error.network("服务器没有返回有效响应")
             }
-            if Self.isChallenge(data) {
+            if Self.isChallenge(data, response: http) {
                 throw Wenku8Error.unavailable("文库对该页面启用了人机校验，请稍后再试")
             }
-            if http.statusCode >= 400 && http.statusCode != 404 {
+            if http.statusCode >= 400 {
                 throw Wenku8Error.network("服务器返回状态码 \(http.statusCode)")
             }
             return Response(data: data, status: http.statusCode, finalURL: http.url)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as URLError where error.code == .cancelled {
+            throw CancellationError()
         } catch let error as Wenku8Error {
             throw error
         } catch {
@@ -178,13 +195,38 @@ public final class Wenku8Client: @unchecked Sendable {
         }
     }
 
-    /// Fetches an image, which needs no referer and no HTML accept header.
+    /// Fetches an image, verifying HTTP 200 and image payload bytes so error HTML is never
+    /// written into the offline image cache.
     public func imageData(_ url: URL, timeout: TimeInterval = 30) async throws -> Data {
         var request = URLRequest(url: url)
         request.timeoutInterval = timeout
         request.setValue("*/*", forHTTPHeaderField: "Accept")
-        let (data, _) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await session.data(for: request)
+        guard let http = response as? HTTPURLResponse,
+              http.statusCode == 200,
+              !data.isEmpty,
+              !Self.isChallenge(data, response: http),
+              Self.looksLikeImage(data, mimeType: http.mimeType) else {
+            let code = (response as? HTTPURLResponse)?.statusCode ?? 0
+            throw Wenku8Error.network("图片下载失败（状态码 \(code)）")
+        }
         return data
+    }
+
+    static func looksLikeImage(_ data: Data, mimeType: String?) -> Bool {
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("text/") || mime.contains("html") {
+            return false
+        }
+        let bytes = [UInt8](data.prefix(12))
+        if bytes.count >= 3, bytes[0] == 0xFF, bytes[1] == 0xD8, bytes[2] == 0xFF { return true } // JPEG
+        if bytes.count >= 8, bytes[0] == 0x89, bytes[1] == 0x50, bytes[2] == 0x4E, bytes[3] == 0x47 { return true } // PNG
+        if bytes.count >= 6, bytes[0] == 0x47, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x38 { return true } // GIF
+        if bytes.count >= 12,
+           bytes[0] == 0x52, bytes[1] == 0x49, bytes[2] == 0x46, bytes[3] == 0x46,
+           bytes[8] == 0x57, bytes[9] == 0x45, bytes[10] == 0x42, bytes[11] == 0x50 { return true } // WebP
+        if bytes.count >= 2, bytes[0] == 0x42, bytes[1] == 0x4D { return true } // BMP
+        if let mime = mimeType?.lowercased(), mime.hasPrefix("image/") { return true }
+        return false
     }
 
     public func get(
@@ -239,6 +281,7 @@ public final class Wenku8Client: @unchecked Sendable {
     public func captchaImage() async throws -> Data {
         var lastError: Error?
         for host in endpoints.hosts {
+            try Task.checkCancellation()
             guard let url = URL(string: host + "/checkcode.php") else { continue }
             do {
                 var request = URLRequest(url: url)
@@ -249,6 +292,8 @@ public final class Wenku8Client: @unchecked Sendable {
                     throw Wenku8Error.unavailable("验证码图片为空")
                 }
                 return response.data
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -289,6 +334,7 @@ public final class Wenku8Client: @unchecked Sendable {
         let origin = await resolvedOrigin(wap: true) + "/wap"
         let bases = [origin] + endpoints.wapHosts.filter { $0 != origin }
         for host in bases {
+            try Task.checkCancellation()
             guard let url = URL(string: host + path) else { continue }
             do {
                 var request = URLRequest(url: url)
@@ -301,6 +347,8 @@ public final class Wenku8Client: @unchecked Sendable {
                 request.httpBody = Data(body.utf8)
                 let response = try await send(request)
                 return TextDecoding.decode(response.data)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -322,6 +370,7 @@ public final class Wenku8Client: @unchecked Sendable {
         let origin = await resolvedOrigin(wap: false)
         let bases = [origin] + endpoints.hosts.filter { $0 != origin }
         for host in bases {
+            try Task.checkCancellation()
             guard let url = URL(string: host + "/login.php?do=submit") else { continue }
             do {
                 var request = URLRequest(url: url)
@@ -346,6 +395,8 @@ public final class Wenku8Client: @unchecked Sendable {
                     .joined(separator: "&").utf8)
                 let response = try await send(request)
                 return TextDecoding.decode(response.data)
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -356,6 +407,7 @@ public final class Wenku8Client: @unchecked Sendable {
     public func desktopPost(_ path: String, fields: [String: String]) async throws -> String {
         var lastError: Error?
         for host in endpoints.hosts {
+            try Task.checkCancellation()
             guard let url = URL(string: host + path) else { continue }
             do {
                 var request = URLRequest(url: url)
@@ -373,6 +425,8 @@ public final class Wenku8Client: @unchecked Sendable {
                 request.httpBody = Data(body.utf8)
                 let response = try await send(request)
                 return response.text
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -388,6 +442,7 @@ public final class Wenku8Client: @unchecked Sendable {
     ) async throws -> String {
         var lastError: Error?
         for host in hosts {
+            try Task.checkCancellation()
             guard let url = URL(string: host + path) else { continue }
             do {
                 var request = URLRequest(url: url)
@@ -404,6 +459,8 @@ public final class Wenku8Client: @unchecked Sendable {
                 }
                 let response = try await send(request)
                 return response.text
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 lastError = error
             }
@@ -439,8 +496,12 @@ public final class Wenku8Client: @unchecked Sendable {
         }
     }
 
-    static func isChallenge(_ data: Data) -> Bool {
-        let probe = data.prefix(2048)
+    static func isChallenge(_ data: Data, response: HTTPURLResponse? = nil) -> Bool {
+        if let mitigated = response?.value(forHTTPHeaderField: "cf-mitigated"),
+           !mitigated.isEmpty {
+            return true
+        }
+        let probe = data.prefix(4096)
         guard let text = String(data: probe, encoding: .isoLatin1) else { return false }
         return text.contains("Just a moment") || text.contains("cf-mitigated")
     }
@@ -464,13 +525,16 @@ public final class Wenku8Client: @unchecked Sendable {
     }
 }
 
-/// Keeps a `POST` a `POST` across a redirect.
-///
-/// `wenku8.cc` and `wenku8.com` redirect to `www.wenku8.net` on some networks. Foundation's
-/// default policy follows the redirect as a `GET`, which silently drops the body — a search
-/// then comes back as an empty result rather than an error, which reads as "nothing matched".
-/// Re-issuing the original method and body at the new location keeps the request intact.
+/// Keeps a `POST` a `POST` across permanent/method-preserving mirror redirects (301/307/308)
+/// between known wenku8 domains, while allowing standard 302/303 post-login PRG redirects to
+/// follow as `GET` without replaying form credentials.
 final class RedirectKeeper: NSObject, URLSessionTaskDelegate {
+    private static let allowedHosts: Set<String> = [
+        "www.wenku8.net", "wenku8.net",
+        "www.wenku8.cc", "wenku8.cc",
+        "www.wenku8.com", "wenku8.com",
+    ]
+
     func urlSession(
         _ session: URLSession,
         task: URLSessionTask,
@@ -478,9 +542,12 @@ final class RedirectKeeper: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard let original = task.originalRequest,
+        guard [301, 307, 308].contains(response.statusCode),
+              let original = task.originalRequest,
               original.httpMethod == "POST",
-              let body = original.httpBody else {
+              let body = original.httpBody,
+              let targetHost = request.url?.host?.lowercased(),
+              Self.allowedHosts.contains(targetHost) else {
             completionHandler(request)
             return
         }

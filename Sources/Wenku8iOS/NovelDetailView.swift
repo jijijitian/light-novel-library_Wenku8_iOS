@@ -129,7 +129,7 @@ struct NovelDetailView: View {
     @State private var showLogin = false
     @State private var shelfMessage: String?
     @State private var webItem: WebSheetItem?
-    @StateObject private var downloadManager = OfflineDownloadManager.shared
+    @ObservedObject private var downloadManager = OfflineDownloadManager.shared
     @State private var offlineEntry: OfflineStore.Entry?
     @State private var showVolumePicker = false
     @AppStorage(CoverPalette.storageKey) private var coverTint = false
@@ -268,11 +268,9 @@ struct NovelDetailView: View {
                 account.restoreCachedShelf()
             }
         }
-        .onChange(of: downloadManager.progress) { _, newValue in
-            // Every step, not only the last: the catalogue's per-chapter and per-volume
-            // marks are the only feedback while a download runs.
+        .onChange(of: downloadManager.progress) { oldValue, newValue in
+            guard oldValue?.novelID == novelID || newValue?.novelID == novelID else { return }
             Task { await refreshOffline() }
-            if newValue == nil { Task { await refreshOffline() } }
         }
         // Reading a delisted chapter stores a whole volume, and that volume's pictures arrive
         // later still — neither is a queued download, so `progress` never moves and the marks
@@ -724,7 +722,9 @@ struct NovelDetailView: View {
     /// The icon used to look at the local list only, so books already on the website's
     /// shelf showed as "not added" until the reader added them a second time.
     private var isOnShelf: Bool {
-        store.isSaved(novelID) || account.remoteShelf.contains { $0.novel.id == novelID }
+        store.isSaved(novelID)
+            || account.remoteShelf.contains { $0.novel.id == novelID }
+            || account.knownShelfBookIDs().contains(novelID)
     }
 
     /// Saves locally and, when signed in, on the site — into `classID` when given.
@@ -742,19 +742,16 @@ struct NovelDetailView: View {
             shelfMessage = "已加入本地书架"
             return
         }
-        // Signed in, the account's shelf is the single list the app shows, so the book
-        // is added there. If that fails the book is still stored locally, which is both
-        // what the reader expects ("I added it") and what lets the next sync upload it
-        // — dropping it would lose the book on a network blip.
         Task {
-            let message = await account.addToRemoteShelf(summary, classID: classID)
-            let onAccount = account.remoteShelf.contains { $0.novel.id == summary.id }
-            if onAccount {
-                account.loadCachedShelf(classID: account.selectedShelfClass)
+            let outcome = await account.addToRemoteShelfWithStatus(summary, classID: classID)
+            if outcome.storedRemotely {
+                if classID == nil || classID == account.selectedShelfClass {
+                    account.loadCachedShelf(classID: account.selectedShelfClass)
+                }
             } else {
                 store.add(summary)
             }
-            shelfMessage = message
+            shelfMessage = outcome.message
         }
     }
 

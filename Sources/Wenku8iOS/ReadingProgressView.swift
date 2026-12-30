@@ -10,14 +10,27 @@ struct ReadingProgressView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var store: LibraryStore
+    @State private var offlineNovels: [Int: NovelSummary] = [:]
+
+    private static let relativeFormatter: RelativeDateTimeFormatter = {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.unitsStyle = .short
+        return formatter
+    }()
 
     private var novels: [NovelSummary] {
-        let source = account.isSignedIn ? account.remoteShelf.map(\.novel) : store.saved
-        return source
-            .filter { store.progress(for: $0.id) != nil }
-            .sorted {
-                (store.progress(for: $0.id)?.updated ?? .distantPast)
-                    > (store.progress(for: $1.id)?.updated ?? .distantPast)
+        var lookup: [Int: NovelSummary] = offlineNovels
+        for novel in store.saved { lookup[novel.id] = novel }
+        for entry in account.remoteShelf { lookup[entry.novel.id] = entry.novel }
+        return store.progress.values
+            .sorted { $0.updated > $1.updated }
+            .map { prog in
+                lookup[prog.novelID] ?? NovelSummary(
+                    id: prog.novelID,
+                    title: "作品 #\(prog.novelID)",
+                    coverURL: CoverURL.image(for: prog.novelID)
+                )
             }
     }
 
@@ -44,6 +57,19 @@ struct ReadingProgressView: View {
         .background { AppBackground() }
         .navigationTitle("阅读进度")
         .navigationBarTitleDisplayMode(.inline)
+        .task {
+            let entries = await OfflineStore.shared.entries()
+            var map: [Int: NovelSummary] = [:]
+            for entry in entries {
+                map[entry.novelID] = NovelSummary(
+                    id: entry.novelID,
+                    title: entry.title,
+                    author: entry.author,
+                    coverURL: entry.detail?.coverURL ?? CoverURL.image(for: entry.novelID)
+                )
+            }
+            offlineNovels = map
+        }
     }
 
     private func row(_ novel: NovelSummary) -> some View {
@@ -61,7 +87,7 @@ struct ReadingProgressView: View {
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .lineLimit(1)
-                        Text(relative(progress.updated))
+                        Text(Self.relativeFormatter.localizedString(for: progress.updated, relativeTo: Date()))
                             .font(.caption2)
                             .foregroundStyle(.tertiary)
                     }
@@ -75,12 +101,5 @@ struct ReadingProgressView: View {
             .glassCard(cornerRadius: 20)
         }
         .buttonStyle(.plain)
-    }
-
-    private func relative(_ date: Date) -> String {
-        let formatter = RelativeDateTimeFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.unitsStyle = .short
-        return formatter.localizedString(for: date, relativeTo: Date())
     }
 }

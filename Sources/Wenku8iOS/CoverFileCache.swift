@@ -17,9 +17,10 @@ final class CoverFileCache: @unchecked Sendable {
     private let directory: URL
     private let memory = NSCache<NSString, UIImage>()
     private let session: URLSession
-    /// URLs that failed, so a broken cover is asked for once per launch and not on every
-    /// appearance.
-    private var failed: Set<String> = []
+    /// URLs that failed recently, keyed by URL string → failure timestamp, so a transient
+    /// outage does not break a cover forever while still avoiding tight retry loops.
+    private var failed: [String: Date] = [:]
+    private let failedTTL: TimeInterval = 60
     private let lock = NSLock()
 
     private init() {
@@ -29,8 +30,12 @@ final class CoverFileCache: @unchecked Sendable {
             appropriateFor: nil,
             create: true
         )) ?? URL(fileURLWithPath: NSTemporaryDirectory())
-        directory = base.appendingPathComponent("Covers", isDirectory: true)
-        try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        var dir = base.appendingPathComponent("Covers", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? dir.setResourceValues(values)
+        directory = dir
 
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 20
@@ -56,7 +61,7 @@ final class CoverFileCache: @unchecked Sendable {
             return image
         }
 
-        if failed.contains(url.absoluteString) { return nil }
+        if isRecentlyFailed(url.absoluteString) { return nil }
 
         let file = directory.appendingPathComponent(Self.fileName(for: url))
         if let data = try? Data(contentsOf: file), let image = UIImage(data: data) {
@@ -69,7 +74,7 @@ final class CoverFileCache: @unchecked Sendable {
               http.statusCode == 200,
               let image = UIImage(data: data) else {
             lock.lock()
-            failed.insert(url.absoluteString)
+            failed[url.absoluteString] = Date()
             lock.unlock()
             return nil
         }
@@ -77,6 +82,17 @@ final class CoverFileCache: @unchecked Sendable {
         try? data.write(to: file, options: .atomic)
         memory.setObject(image, forKey: key)
         return image
+    }
+
+    private func isRecentlyFailed(_ key: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let when = failed[key] else { return false }
+        if Date().timeIntervalSince(when) > failedTTL {
+            failed.removeValue(forKey: key)
+            return false
+        }
+        return true
     }
 
     /// Keeps the file name stable per URL and safe for the file system.

@@ -215,8 +215,7 @@ final class HomeViewModel: ObservableObject {
         _ = await service.homeRowsStreaming { [weak self] row in
             guard let self else { return }
             await MainActor.run {
-                // Replace the existing row for this section, or append it. Replacing
-                // keeps the page in its canonical order as sections come back.
+                guard self.generation == mine else { return }
                 #if DEBUG
                 if ProcessInfo.processInfo.environment["WENKU8_AUTO_REFRESH"] != nil {
                     print("[home] delivered \(row.section.rawValue) \(row.items.count) items")
@@ -229,6 +228,7 @@ final class HomeViewModel: ObservableObject {
                 }
             }
         }
+        guard generation == mine else { return }
         // Only an empty page is an error; a refresh that kept earlier rows is a partial
         // success and must not replace the page with an error view.
         error = rows.isEmpty ? Wenku8Error.unavailable("首页内容暂时无法载入") : nil
@@ -242,6 +242,7 @@ final class HomeViewModel: ObservableObject {
 struct HomeView: View {
     @EnvironmentObject private var router: AppRouter
     @EnvironmentObject private var store: LibraryStore
+    @EnvironmentObject private var account: AccountStore
     @StateObject private var model = HomeViewModel()
     @State private var heroIndex = 0
 
@@ -353,7 +354,8 @@ struct HomeView: View {
     @ViewBuilder
     private var continueReading: some View {
         if let entry = store.progress.values.sorted(by: { $0.updated > $1.updated }).first,
-           let novel = store.saved.first(where: { $0.id == entry.novelID }) {
+           let novel = account.remoteShelf.first(where: { $0.novel.id == entry.novelID })?.novel
+               ?? store.saved.first(where: { $0.id == entry.novelID }) {
             Button {
                 router.open(.novel(novel.id))
             } label: {

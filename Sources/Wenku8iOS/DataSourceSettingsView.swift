@@ -7,10 +7,12 @@ import Wenku8Core
 /// screen is a list of the three hosts rather than a form. Each row says what it is and
 /// whether it is the one in use; tapping switches immediately and confirms.
 struct DataSourceSettingsView: View {
+    @EnvironmentObject private var account: AccountStore
     @AppStorage("site.domain") private var domainRaw = SiteDomain.net.rawValue
     @State private var checks: [NovelService.Connectivity] = []
     @State private var isChecking = false
     @State private var showCopyrightList = false
+    @State private var sessionNotice: String?
 
     private var current: SiteDomain {
         SiteDomain(rawValue: domainRaw) ?? .net
@@ -118,6 +120,14 @@ struct DataSourceSettingsView: View {
         .sheet(isPresented: $showCopyrightList) {
             CopyrightNoticeSheet()
         }
+        .alert("登录状态已变更", isPresented: Binding(
+            get: { sessionNotice != nil },
+            set: { if !$0 { sessionNotice = nil } }
+        )) {
+            Button("好", role: .cancel) { sessionNotice = nil }
+        } message: {
+            Text(sessionNotice ?? "")
+        }
         .navigationTitle("数据来源")
         .navigationBarTitleDisplayMode(.inline)
         .task {
@@ -187,5 +197,10 @@ struct DataSourceSettingsView: View {
         guard domain.rawValue != domainRaw else { return }
         domainRaw = domain.rawValue
         Wenku8Client.shared.use(domain: domain)
+        Task {
+            if case .expired = await account.verifySessionAfterSourceChange() {
+                sessionNotice = "已切换到 \(domain.title)，当前域名的登录态已失效，请前往「我的 → 账号」重新登录。"
+            }
+        }
     }
 }

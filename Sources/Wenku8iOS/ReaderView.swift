@@ -38,14 +38,13 @@ final class ReaderViewModel: ObservableObject {
         }
         let token = UUID()
         loadToken = token
+        if content?.chapterID != chapter.id {
+            content = nil
+        }
         isLoading = true
         error = nil
         defer { if loadToken == token { isLoading = false } }
         do {
-            // For a delisted book the volume was already asked for when the chapter was tapped,
-            // so the downloader is showing the work; the reader only waits for the text to
-            // arrive. Reporting it here as well put two rows on the downloads page for one
-            // fetch.
             let result = try await service.chapter(aid: novelID, cid: chapter.id)
             cache[chapter.id] = result
             guard loadToken == token else { return }
@@ -81,22 +80,7 @@ final class ReaderViewModel: ObservableObject {
     func localImageURL(for remote: URL) -> URL? {
         let key = remote.absoluteString
         if let cached = localImages[key] { return cached }
-        // A stored copy is checked synchronously first: the lookup was asynchronous and returned
-        // nil on its first call, so a chapter whose pictures were downloaded still went to the
-        // network for them and showed a loading gap that looked like nothing was cached.
-        if let local = OfflineStore.shared.storedImageURLSync(for: novelID, remote: remote) {
-            localImages[key] = local
-            return local
-        }
-        Task { [weak self] in
-            guard let self else { return }
-            guard let local = await OfflineStore.shared.imageURL(for: novelID, remote: remote) else { return }
-            await MainActor.run {
-                self.localImages[key] = local
-                self.objectWillChange.send()
-            }
-        }
-        return nil
+        return OfflineStore.shared.storedImageURLSync(for: novelID, remote: remote)
     }
 
     /// Warms the cache for a neighbouring chapter so a page swipe does not show
@@ -837,6 +821,9 @@ struct ReaderImage: View {
             }
         }
         .padding(.vertical, 4)
+        .onChange(of: resolved) { _, _ in
+            failed = false
+        }
     }
 }
 

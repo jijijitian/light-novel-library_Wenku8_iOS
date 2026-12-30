@@ -49,27 +49,22 @@ public final class OfflineDownloadManager: ObservableObject {
     /// "正在下载" again — it read as the tap having failed.
     @Published public private(set) var startingNovelID: Int?
 
+    private var activeDownloadToken: UUID?
+
     public func isDownloading(_ aid: Int) -> Bool {
-        progress?.novelID == aid
+        progress?.novelID == aid || startingNovelID == aid
     }
 
-    /// Downloads a whole book. Already-stored chapters are skipped, so calling
-    /// this again resumes rather than restarting.
-    /// Downloads a book, optionally only some of its volumes.
-    ///
-    /// The Android app offers this as a multi-select of volumes, and it is the difference
-    /// between "this book is 200 chapters" and "I want the first three volumes": a long
-    /// series is otherwise an all-or-nothing download.
-    ///
-    /// - Parameter volumeIDs: volumes to fetch; `nil` means every volume.
     public func download(novelID aid: Int, volumeIDs: Set<String>? = nil) {
         guard !isDownloading else { return }
         lastError = nil
+        let token = UUID()
+        activeDownloadToken = token
         // Published immediately so the UI switches on the tap, not on the first response.
         startingNovelID = aid
         task?.cancel()
         task = Task { [weak self] in
-            await self?.run(aid: aid, volumeIDs: volumeIDs)
+            await self?.run(aid: aid, volumeIDs: volumeIDs, token: token)
         }
     }
 
@@ -146,16 +141,28 @@ public final class OfflineDownloadManager: ObservableObject {
     static let automaticVolumeTitle = "正在下载分卷"
 
     public func cancel() {
+        activeDownloadToken = nil
         task?.cancel()
         task = nil
         progress = nil
         startingNovelID = nil
+        downloadingVolumeChapterIDs = []
     }
 
-    private func run(aid: Int, volumeIDs: Set<String>?) async {
+    private func run(aid: Int, volumeIDs: Set<String>?, token: UUID) async {
+        defer {
+            if activeDownloadToken == token {
+                progress = nil
+                startingNovelID = nil
+                downloadingVolumeChapterIDs = []
+                activeDownloadToken = nil
+            }
+        }
         do {
             let detail = try await service.detail(aid: aid)
+            guard activeDownloadToken == token, !Task.isCancelled else { return }
             let allVolumes = try await service.volumes(aid: aid)
+            guard activeDownloadToken == token, !Task.isCancelled else { return }
             // A selected subset only limits what is fetched; the manifest keeps the whole
             // catalogue so the reader can still see the rest.
             let selected = volumeIDs.map { ids in
@@ -164,8 +171,6 @@ public final class OfflineDownloadManager: ObservableObject {
             let chapters = selected.flatMap(\.chapters)
             guard !chapters.isEmpty else {
                 lastError = "这本书没有可下载的章节"
-                progress = nil
-                startingNovelID = nil
                 return
             }
 
@@ -175,6 +180,7 @@ public final class OfflineDownloadManager: ObservableObject {
                let data = try? await fetch(cover) {
                 coverFileName = await store.saveCover(data, for: aid, remote: cover)
             }
+            guard activeDownloadToken == token, !Task.isCancelled else { return }
 
             var entry = await store.makeEntry(
                 detail: detail,
@@ -184,9 +190,6 @@ public final class OfflineDownloadManager: ObservableObject {
             await store.saveManifest(entry)
 
             let missing = chapters.filter { !entry.storedChapterIDs.contains($0.id) }
-            // Progress describes what this download is fetching, not the whole catalogue:
-            // choosing three volumes of twelve used to show "0/187" and then sit at a
-            // fraction that never completed, because the denominator was every chapter.
             startingNovelID = nil
             progress = Progress(
                 novelID: aid,
@@ -197,49 +200,43 @@ public final class OfflineDownloadManager: ObservableObject {
                 currentChapterID: missing.first?.id
             )
 
-            // A delisted book is fetched a whole volume at a time: the pack endpoint answers
-            // with an entire volume, and one chapter's fetch stores all of its siblings. Asking
-            // per chapter would then read the same volume from disk once per chapter, so the
-            // loop below goes volume by volume for these books.
             if await service.isRestricted(aid) {
                 await downloadDelisted(
                     aid: aid,
                     volumes: selected,
                     chapters: chapters,
-                    entry: &entry
+                    entry: &entry,
+                    token: token
                 )
+                guard activeDownloadToken == token else { return }
                 entry.bytes = await store.usedBytes(for: aid)
                 entry.updatedAt = Date()
                 await store.saveManifest(entry)
-                progress = nil
                 return
             }
 
             for chapter in missing {
-                if Task.isCancelled { break }
+                if Task.isCancelled || activeDownloadToken != token { break }
                 progress?.currentChapterTitle = chapter.title
                 progress?.currentChapterID = chapter.id
-                // Two attempts per chapter. The first request of a session pays the
-                // cold-start cost and used to fail silently, leaving a hole in the book —
-                // most visibly the first chapter, which then needed a second download.
                 var stored = false
                 for attempt in 0..<2 where !stored {
+                    if Task.isCancelled || activeDownloadToken != token { break }
                     do {
                         let content = try await service.chapter(aid: aid, cid: chapter.id)
-                        // The chapter is stored before its pictures are, so it is marked as
-                        // waiting for them until they land. Storing it as complete first is what
-                        // left an interrupted download claiming an illustration chapter was
-                        // cached while its pictures were still missing.
+                        if Task.isCancelled || activeDownloadToken != token { break }
                         let needsPictures = content.blocks.contains { block in
                             guard case .image(let url) = block else { return false }
                             return store.storedImageURLSync(for: aid, remote: url) == nil
                         }
                         await store.saveChapter(content, for: aid, awaitingPictures: needsPictures)
                         if needsPictures {
-                            // Illustrations are part of the chapter, so fetch them too — and
-                            // only then does the chapter count as stored.
                             var complete = true
                             for case let .image(url) in content.blocks {
+                                if Task.isCancelled || activeDownloadToken != token {
+                                    complete = false
+                                    break
+                                }
                                 if store.storedImageURLSync(for: aid, remote: url) != nil { continue }
                                 if let data = try? await fetch(url) {
                                     await store.saveImage(data, for: aid, remote: url)
@@ -251,95 +248,95 @@ public final class OfflineDownloadManager: ObservableObject {
                                 await store.markPicturesStored(for: aid, cid: chapter.id)
                             }
                         }
-                        // `saveChapter` writes the record too; this copy only feeds the
-                        // progress count below.
                         if let refreshed = await store.entry(for: aid) {
                             entry = refreshed
                         }
                         stored = true
+                    } catch is CancellationError {
+                        break
                     } catch {
-                        // A failing chapter must not abort the whole book. It stays out of
-                        // `storedChapterIDs`, so it is retried next time — and once more
-                        // here before giving up.
                         if attempt == 1 {
-                            lastError = (error as? LocalizedError)?.errorDescription
-                                ?? error.localizedDescription
+                            if activeDownloadToken == token {
+                                lastError = (error as? LocalizedError)?.errorDescription
+                                    ?? error.localizedDescription
+                            }
                         } else {
                             try? await Task.sleep(nanoseconds: 400_000_000)
                         }
                     }
                 }
-                // Counted against this download's own chapters for the same reason.
-                progress?.completed = chapters.filter { entry.storedChapterIDs.contains($0.id) }.count
+                if activeDownloadToken == token {
+                    progress?.completed = chapters.filter { entry.storedChapterIDs.contains($0.id) }.count
+                }
             }
 
+            guard activeDownloadToken == token else { return }
             entry.bytes = await store.usedBytes(for: aid)
             entry.updatedAt = Date()
             await store.saveManifest(entry)
-            progress = nil
+        } catch is CancellationError {
+            return
         } catch {
-            lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            progress = nil
-            startingNovelID = nil
+            if activeDownloadToken == token {
+                lastError = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+            }
         }
     }
 
-    /// Downloads a delisted book one volume at a time.
-    ///
-    /// The pack endpoint hands back an entire volume, and the chapter fetch that reads it stores
-    /// every chapter of that volume on the way through — pictures included. One request per
-    /// volume is therefore enough, and asking again for each of its chapters only re-reads what
-    /// was just written.
     private func downloadDelisted(
         aid: Int,
         volumes: [Volume],
         chapters: [ChapterLink],
-        entry: inout OfflineStore.Entry
+        entry: inout OfflineStore.Entry,
+        token: UUID
     ) async {
         for volume in volumes {
-            if Task.isCancelled { break }
+            if Task.isCancelled || activeDownloadToken != token { break }
             let pending = volume.chapters.filter { !entry.storedChapterIDs.contains($0.id) }
             guard !pending.isEmpty else { continue }
 
-            // Any chapter of the volume fetches the whole of it, so the first pending one is
-            // asked for and the rest arrive with it.
             progress?.currentChapterTitle = pending[0].title
             progress?.currentChapterID = pending[0].id
-            // The whole volume is in flight, so every one of its chapters is marked.
             downloadingVolumeChapterIDs = Set(volume.chapters.map(\.id))
 
             var fetched = false
             for attempt in 0..<2 where !fetched {
+                if Task.isCancelled || activeDownloadToken != token { break }
                 do {
                     _ = try await service.chapter(aid: aid, cid: pending[0].id)
                     fetched = true
+                } catch is CancellationError {
+                    break
                 } catch {
                     if attempt == 1 {
-                        lastError = (error as? LocalizedError)?.errorDescription
-                            ?? error.localizedDescription
+                        if activeDownloadToken == token {
+                            lastError = (error as? LocalizedError)?.errorDescription
+                                ?? error.localizedDescription
+                        }
                     } else {
                         try? await Task.sleep(nanoseconds: 400_000_000)
                     }
                 }
             }
-            guard fetched else { continue }
+            if activeDownloadToken == token {
+                downloadingVolumeChapterIDs = []
+            }
+            guard fetched, activeDownloadToken == token else { continue }
 
-            downloadingVolumeChapterIDs = []
-            // The volume wrote its own chapters; read back what it stored so the count reflects
-            // reality rather than an assumption.
             if let refreshed = await store.entry(for: aid) { entry = refreshed }
             progress?.completed = chapters.filter { entry.storedChapterIDs.contains($0.id) }.count
         }
     }
 
     private func fetch(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
-        let (data, _) = try await URLSession.shared.data(for: request)
-        return data
+        try await Wenku8Client.shared.imageData(url, timeout: 30)
     }
 
     public func delete(_ aid: Int) async {
+        if isDownloading(aid) {
+            cancel()
+        }
         await store.delete(aid)
+        noteStorageChanged()
     }
 }

@@ -8,8 +8,17 @@ struct WebSheet: UIViewControllerRepresentable {
     func makeUIViewController(context: Context) -> SFSafariViewController {
         let configuration = SFSafariViewController.Configuration()
         configuration.entersReaderIfAvailable = false
+        let fallback = SiteDomain.current.webURL("/")
+        let safeURL: URL
+        if let candidate = url,
+           let scheme = candidate.scheme?.lowercased(),
+           scheme == "http" || scheme == "https" {
+            safeURL = candidate
+        } else {
+            safeURL = fallback
+        }
         let controller = SFSafariViewController(
-            url: url ?? SiteDomain.current.webURL("/"),
+            url: safeURL,
             configuration: configuration
         )
         controller.preferredControlTintColor = UIColor(AppTheme.accent)

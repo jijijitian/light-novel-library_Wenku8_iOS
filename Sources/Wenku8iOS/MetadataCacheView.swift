@@ -11,9 +11,6 @@ struct MetadataCacheView: View {
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var store: LibraryStore
     @State private var entries: [OfflineStore.Entry] = []
-    /// The entry just removed, kept so the deletion can be taken back.
-    @State private var undoEntry: OfflineStore.Entry?
-    @State private var undoToken = UUID()
     /// Books whose detail panel is open, so a single piece of their cache can be dropped.
     @State private var expanded: Set<Int> = []
     /// Books known to be on the account's shelf. Read once per refresh rather than in the
@@ -267,6 +264,16 @@ struct MetadataCacheView: View {
                 // also covered the panel that opens beneath it.
                 if isSelecting {
                     selectionMark(for: entry, deletable: deletable)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            if deletable {
+                                if pickedBooks.contains(entry.novelID) {
+                                    pickedBooks.remove(entry.novelID)
+                                } else {
+                                    pickedBooks.insert(entry.novelID)
+                                }
+                            }
+                        }
                 }
                 rowLabel(entry)
                     // Matches the offline list's rows, so the two read alike.
@@ -465,28 +472,6 @@ struct MetadataCacheView: View {
         Task {
             await OfflineStore.shared.delete(entry.novelID)
             await refresh()
-        }
-        withAnimation(.easeOut(duration: 0.2)) { undoEntry = entry }
-        scheduleUndoExpiry()
-    }
-
-    /// Puts a removed entry back exactly as it was.
-    private func undoDelete() {
-        guard let entry = undoEntry else { return }
-        undoEntry = nil
-        OfflineStore.shared.saveManifest(entry)
-        entries.append(entry)
-        Task { await refresh() }
-    }
-
-    /// Drops the undo bar after a few seconds, so it does not sit there forever.
-    private func scheduleUndoExpiry() {
-        let token = UUID()
-        undoToken = token
-        Task {
-            try? await Task.sleep(for: .seconds(6))
-            guard undoToken == token else { return }
-            withAnimation(.easeIn(duration: 0.2)) { undoEntry = nil }
         }
     }
 

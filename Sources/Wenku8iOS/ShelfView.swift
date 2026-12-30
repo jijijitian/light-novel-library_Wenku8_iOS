@@ -381,11 +381,16 @@ struct ShelfView: View {
     private func migrateLegacyLocalShelf() async {
         guard account.isSignedIn, !store.saved.isEmpty else { return }
         let legacy = store.saved
-        for novel in legacy where !account.remoteShelf.contains(where: { $0.novel.id == novel.id }) {
-            _ = try? await account.addToRemoteShelf(novel)
-        }
+        let existingRemote = account.knownShelfBookIDs()
         for novel in legacy {
-            store.remove(novel.id)
+            if existingRemote.contains(novel.id) {
+                store.remove(novel.id)
+                continue
+            }
+            let outcome = await account.addToRemoteShelfWithStatus(novel)
+            if outcome.storedRemotely {
+                store.remove(novel.id)
+            }
         }
         await syncNow()
     }

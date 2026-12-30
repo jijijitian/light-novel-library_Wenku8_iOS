@@ -116,6 +116,28 @@ public struct NovelDetail: Identifiable, Hashable, Codable, Sendable {
         self.tags = tags
         self.isRestricted = isRestricted
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case id, title, author, category, status, wordCount, updatedAt, intro
+        case coverURL, latestChapter, recommendations, tags, isRestricted
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decode(Int.self, forKey: .id)
+        title = try c.decode(String.self, forKey: .title)
+        author = try c.decodeIfPresent(String.self, forKey: .author) ?? ""
+        category = try c.decodeIfPresent(String.self, forKey: .category) ?? ""
+        status = try c.decodeIfPresent(String.self, forKey: .status) ?? ""
+        wordCount = try c.decodeIfPresent(String.self, forKey: .wordCount) ?? ""
+        updatedAt = try c.decodeIfPresent(String.self, forKey: .updatedAt) ?? ""
+        intro = try c.decodeIfPresent(String.self, forKey: .intro) ?? ""
+        coverURL = try c.decodeIfPresent(URL.self, forKey: .coverURL)
+        latestChapter = try c.decodeIfPresent(ChapterLink.self, forKey: .latestChapter)
+        recommendations = try c.decodeIfPresent([NovelSummary].self, forKey: .recommendations) ?? []
+        tags = try c.decodeIfPresent([NovelTag].self, forKey: .tags)
+        isRestricted = try c.decodeIfPresent(Bool.self, forKey: .isRestricted) ?? false
+    }
 }
 
 public struct ChapterLink: Identifiable, Hashable, Codable, Sendable {

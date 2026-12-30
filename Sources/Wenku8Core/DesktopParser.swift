@@ -572,11 +572,9 @@ public enum DesktopParser {
     /// The shelf page identifies each row by `bid` in the `checkid[]` checkbox while
     /// linking with `aid`; moving a book between groups needs the `bid`.
     public static func bookcaseBid(forAid aid: Int, in html: String) -> Int? {
-        let pattern = #"name="checkid\[\]"\s+value="(\d+)"[^<]*<[^>]*>?[\s\S]{0,400}?readbookcase\.php\?aid=\#(aid)\b"#
-        if let raw = firstMatch(pattern, in: html), let bid = Int(raw) { return bid }
-        // Fall back to a row scan, which does not depend on the exact intervening markup.
+        let aidPattern = #"readbookcase\.php\?aid=\#(aid)(?:[^0-9]|$)"#
         for row in html.components(separatedBy: "<tr") {
-            guard row.contains("aid=\(aid)") || row.contains("aid=\(aid)&") else { continue }
+            guard row.range(of: aidPattern, options: .regularExpression) != nil else { continue }
             guard let raw = firstMatch(#"name="checkid\[\]"\s+value="(\d+)""#, in: row) else { continue }
             return Int(raw)
         }
@@ -665,8 +663,8 @@ public enum DesktopParser {
         // The attributes are matched one at a time: a lazy `[^>]*?` before an optional
         // group lets the group be skipped, which silently dropped the id and left every
         // volume numbered from zero.
-        let headingPattern = #"<td[^>]*class="vcss"[^>]*?vid="(\d+)"[^>]*>\s*([^<]*?)\s*</td>"#
-        let chapterPattern = #"<a\s+href="(\d+)\.htm"[^>]*>([^<]{1,80})</a>"#
+        let headingPattern = #"(<td[^>]*class="vcss"[^>]*>)\s*([^<]*?)\s*</td>"#
+        let chapterPattern = #"<a\s+href="(\d+)\.htm"[^>]*>([^<]+)</a>"#
         guard let headingRegex = try? NSRegularExpression(
                 pattern: headingPattern, options: [.dotMatchesLineSeparators, .caseInsensitive]),
               let chapterRegex = try? NSRegularExpression(
@@ -684,13 +682,11 @@ public enum DesktopParser {
         // the previous volume and opens the next one.
         var markers: [(location: Int, title: String?, vid: Int?, chapter: ChapterLink?)] = []
         for match in headingRegex.matches(in: html, range: range) {
-            guard let titleRange = Range(match.range(at: 2), in: html) else { continue }
+            guard let openRange = Range(match.range(at: 1), in: html),
+                  let titleRange = Range(match.range(at: 2), in: html) else { continue }
+            let openTag = String(html[openRange])
             let title = Markup.normalize(Markup.decodeEntities(String(html[titleRange])))
-            var vid: Int?
-            if match.range(at: 1).location != NSNotFound,
-               let vidRange = Range(match.range(at: 1), in: html) {
-                vid = Int(html[vidRange])
-            }
+            let vid = firstMatch(#"vid="(\d+)""#, in: openTag).flatMap(Int.init)
             markers.append((match.range.location, title.isEmpty ? nil : title, vid, nil))
         }
         for match in chapterRegex.matches(in: html, range: range) {

@@ -52,6 +52,21 @@ actor MetadataFetchRegistry {
     }
 }
 
+/// Deduplicates background illustration downloads per `(aid, cid)` chapter.
+actor PictureFetchRegistry {
+    static let shared = PictureFetchRegistry()
+
+    private var inFlight: Set<String> = []
+
+    func begin(aid: Int, cid: Int) -> Bool {
+        inFlight.insert("\(aid):\(cid)").inserted
+    }
+
+    func end(aid: Int, cid: Int) {
+        inFlight.remove("\(aid):\(cid)")
+    }
+}
+
 public struct NovelService: Sendable {
     private let client: Wenku8Client
     /// Local download cache consulted before the network.
@@ -77,7 +92,6 @@ public struct NovelService: Sendable {
 
     /// A library category, one page at a time.
     public func libraryPage(_ category: Int, page: Int) async throws -> NovelListPage {
-        let sort = category == 0 ? "all" : "\(category)"
         let novels = try await websiteLibrary(category, page: page)
         return NovelListPage(novels: novels, totalPages: nil)
     }
@@ -281,7 +295,6 @@ public struct NovelService: Sendable {
     }
 
     public func library(_ category: Int, page: Int = 1) async throws -> [NovelSummary] {
-        let sort = category == 0 ? "all" : "\(category)"
         return try await websiteLibrary(category, page: page)
     }
 
@@ -396,12 +409,9 @@ public struct NovelService: Sendable {
     /// The three travel as one unit: a page with a title and no cover or contents is half a
     /// page, and all three come from separate requests that would otherwise each have to
     /// be remembered.
-    /// Downloads an image the same way the rest of the app does.
+    /// Downloads an image via the client so HTTP status and image bytes are validated.
     private func fetchImage(_ url: URL) async throws -> Data {
-        var request = URLRequest(url: url)
-        request.timeoutInterval = 30
-        let (data, _) = try await URLSession.shared.data(for: request)
-        return data
+        try await client.imageData(url)
     }
 
     /// Re-reads one book's public information — title, author, blurb, cover.
@@ -511,22 +521,27 @@ public struct NovelService: Sendable {
     private func websiteDetail(aid: Int) async throws -> NovelDetail {
         let html = try await client.wap("/article/articleinfo.php?id=\(aid)")
         var detail = WAPParser.novelDetail(html, aid: aid)
+        var desktopBookHTML: String?
         if detail.title.isEmpty {
             let desktop = try await client.desktop("/book/\(aid).htm")
+            desktopBookHTML = desktop
             detail = DesktopParser.novelDetail(desktop, aid: aid)
         }
-        // A delisted book's own pages are empty, so its notice is read from the desktop page
-        // that still renders it — the same page the tags come from.
-        if let book = try? await client.desktop("/book/\(aid).htm") {
-            detail.isRestricted = DesktopParser.isDelisted(book)
+        // Fetch `/book/<aid>.htm` at most once per call and reuse it for both delisting and tags.
+        var cachedTags = detail.tags
+        if cachedTags == nil {
+            cachedTags = await offline.entry(for: aid)?.detail?.tags
         }
-        // The mobile page carries no tags; the desktop book page does. They are read once
-        // and then kept with the book, so only the first open pays for the extra request.
-        if detail.tags == nil {
-            detail.tags = await offline.entry(for: aid)?.detail?.tags
-            if detail.tags == nil, let book = try? await client.desktop("/book/\(aid).htm") {
-                detail.tags = DesktopParser.tags(book)
+        if desktopBookHTML == nil {
+            desktopBookHTML = try? await client.desktop("/book/\(aid).htm")
+        }
+        if let book = desktopBookHTML {
+            detail.isRestricted = DesktopParser.isDelisted(book)
+            if detail.tags == nil {
+                detail.tags = cachedTags ?? DesktopParser.tags(book)
             }
+        } else if detail.tags == nil {
+            detail.tags = cachedTags
         }
         return detail
     }
@@ -937,6 +952,9 @@ public struct NovelService: Sendable {
         var total = 1
         repeat {
             let html = try await client.wap("/article/readchapter.php?aid=\(aid)&cid=\(cid)&page=\(page)&psize=50000")
+            if WAPParser.requiresLogin(html) {
+                throw Wenku8Error.needLogin
+            }
             let parsed = WAPParser.chapterContent(html, aid: aid, cid: cid)
             (page, total) = WAPParser.pagination(html)
             var merged = parsed
@@ -960,20 +978,21 @@ public struct NovelService: Sendable {
             return illustrationMarkers.contains { text.contains($0) }
         }
         if isIllustrationOnly {
-            if let images = try? await desktopChapterImages(aid: aid, cid: cid), !images.isEmpty {
-                return ChapterContent(
-                    novelID: aid,
-                    chapterID: cid,
-                    title: title,
-                    blocks: images.map { .image($0) }
-                )
-            }
-            // Some books are delisted from reading while their catalogue still
-            // resolves; the desktop chapter page states the reason ("因版权问题…").
-            // Reporting that instead of a generic message stops it looking like a
-            // client fault.
-            if let reason = try? await desktopChapterNotice(aid: aid, cid: cid), !reason.isEmpty {
-                throw Wenku8Error.unavailable(reason)
+            let group = max(0, aid / 1000)
+            let desktopHTML = try? await client.desktop("/novel/\(group)/\(aid)/\(cid).htm")
+            if let desktopHTML {
+                let images = DesktopParser.chapterImages(desktopHTML)
+                if !images.isEmpty {
+                    return ChapterContent(
+                        novelID: aid,
+                        chapterID: cid,
+                        title: title,
+                        blocks: images.map { .image($0) }
+                    )
+                }
+                if let reason = desktopChapterNotice(from: desktopHTML), !reason.isEmpty {
+                    throw Wenku8Error.unavailable(reason)
+                }
             }
             throw Wenku8Error.unavailable("该章节没有可显示的正文")
         }
@@ -1007,10 +1026,7 @@ public struct NovelService: Sendable {
         return payload.pids.compactMap { IllustrationURL.address(aid: aid, cid: cid, pid: $0) }
     }
 
-    /// Fetches a stored chapter's pictures, then marks it stored.
-    ///
-    /// Run detached so the caller is not held up: reading a chapter returns as soon as its text
-    /// is available, and the pictures fill in behind it.
+    /// Fetches a stored chapter's pictures, deduplicated per `(aid, cid)`, then marks it stored.
     private func schedulePictureFetch(aid: Int, cid: Int, blocks: [ChapterContent.Block]) {
         let urls: [URL] = blocks.compactMap { block in
             if case .image(let url) = block { return url }
@@ -1020,8 +1036,11 @@ public struct NovelService: Sendable {
         let client = self.client
         let offline = self.offline
         Task.detached(priority: .utility) {
+            guard await PictureFetchRegistry.shared.begin(aid: aid, cid: cid) else { return }
+            defer { Task { await PictureFetchRegistry.shared.end(aid: aid, cid: cid) } }
             var complete = true
             for url in urls {
+                guard await offline.entry(for: aid) != nil else { return }
                 if offline.storedImageURLSync(for: aid, remote: url) != nil { continue }
                 if let data = try? await client.imageData(url) {
                     await offline.saveImage(data, for: aid, remote: url)
@@ -1047,18 +1066,8 @@ public struct NovelService: Sendable {
         return volumes.flatMap(\.chapters).first { $0.id == cid }?.title
     }
 
-    /// The illustrations on a chapter's desktop page.
-    private func desktopChapterImages(aid: Int, cid: Int) async throws -> [URL] {
-        let group = max(0, aid / 1000)
-        let html = try await client.desktop("/novel/\(group)/\(aid)/\(cid).htm")
-        return DesktopParser.chapterImages(html)
-    }
-
-    /// Reads the desktop chapter page and returns the site's own notice when the
-    /// body was replaced by one (delisted-for-copyright books do this).
-    private func desktopChapterNotice(aid: Int, cid: Int) async throws -> String? {
-        let group = max(0, aid / 1000)
-        let html = try await client.desktop("/novel/\(group)/\(aid)/\(cid).htm")
+    /// Extracts the site's own notice from a desktop chapter page when the body was replaced.
+    private func desktopChapterNotice(from html: String) -> String? {
         if DesktopParser.isPlaceholder(html) { return nil }
         let text = Markup.plainText(html)
         for marker in ["因版权问题", "不再提供该小说的阅读", "该文章不存在", "本章节是纯图片内容"] {

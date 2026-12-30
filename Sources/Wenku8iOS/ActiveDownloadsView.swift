@@ -7,7 +7,7 @@ import Wenku8Core
 /// running while the reader moves around, so a page that shows it only while open is the
 /// wrong home for it.
 struct ActiveDownloadsView: View {
-    @StateObject private var manager = OfflineDownloadManager.shared
+    @ObservedObject private var manager = OfflineDownloadManager.shared
     @EnvironmentObject private var account: AccountStore
     @EnvironmentObject private var store: LibraryStore
 

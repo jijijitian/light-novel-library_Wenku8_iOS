@@ -167,18 +167,22 @@ final class PagedNovelListModel: ObservableObject {
     }
 
     private func fetchNextPage(reporting: Bool) async {
-        guard let loadPage, hasMore else { return }
+        guard let loadPage, hasMore, inFlight == 0 else { return }
+        let mine = generation
         if reporting { isLoadingMore = true }
         inFlight += 1
         defer {
             inFlight -= 1
-            isLoadingMore = false
-            isLoading = false
+            if generation == mine {
+                isLoadingMore = false
+                isLoading = false
+            }
         }
 
         let next = loadedPages + 1
         do {
             let page = try await loadPage(next)
+            guard generation == mine else { return }
             // Keep only ids not already shown: the sources overlap pages at their edges.
             let fresh = page.novels.filter { seen.insert($0.id).inserted }
             novels.append(contentsOf: fresh)
@@ -186,6 +190,7 @@ final class PagedNovelListModel: ObservableObject {
             if let total = page.totalPages { totalPages = total }
             error = nil
         } catch {
+            guard generation == mine else { return }
             // A failure on a later page keeps what is already on screen; only an empty
             // list turns into an error state.
             if novels.isEmpty { self.error = error }

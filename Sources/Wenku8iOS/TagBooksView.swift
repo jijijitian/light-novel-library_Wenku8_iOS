@@ -107,7 +107,7 @@ struct TagBooksView: View {
     }
 
     private func reload() async {
-        await model.restart { page in
+        await model.start { page in
             try await NovelService().novels(tag: tag, page: page, sort: sort)
         }
     }

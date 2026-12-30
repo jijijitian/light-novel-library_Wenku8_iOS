@@ -79,13 +79,19 @@ struct PagedReadingView: View {
 
                 Spacer(minLength: 0)
             }
-            .onChange(of: size.height) { _, _ in
+            .onChange(of: size) { _, _ in
                 rebuild(size: size)
             }
             .onChange(of: model.index) { _, _ in
                 // A different chapter is being fetched: drop the old pages now
                 // rather than leaving them under the overlay.
                 pages = []
+                if model.content?.chapterID == model.current?.id {
+                    rebuild(size: size)
+                    pageIndex = landOnLastPage ? max(0, pages.count - 1) : 0
+                    landOnLastPage = false
+                    updatePageLabel()
+                }
             }
             .onChange(of: model.content?.chapterID) { _, _ in
                 rebuild(size: size)
@@ -303,9 +309,10 @@ struct PagedReadingView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 case .image(let url):
-                    ReaderImage(url: url, theme: theme)
+                    let local = model.localImageURL(for: url)
+                    ReaderImage(url: url, theme: theme, localURL: local)
                         .onLongPressGesture(minimumDuration: 0.45) {
-                            onLongPressImage(url)
+                            onLongPressImage(local ?? url)
                         }
                 }
             }
